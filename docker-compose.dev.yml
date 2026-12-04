@@ -1,0 +1,30 @@
+# Local development dependencies only. The application runs on the host
+# (IDE or ./mvnw spring-boot:run -Dspring-boot.run.profiles=dev) against this database.
+name: forma-cms
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: forma-cms-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${CMS_DB_NAME:-cms}
+      POSTGRES_USER: ${CMS_DB_USERNAME:-cms}
+      POSTGRES_PASSWORD: ${CMS_DB_PASSWORD:-cms_dev_password}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      # 5433 on the host: this workstation already runs a native PostgreSQL on 5432.
+      - "${CMS_DB_PORT:-5433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${CMS_DB_USERNAME:-cms} -d ${CMS_DB_NAME:-cms}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  postgres-data:
+    name: forma-cms-postgres-data

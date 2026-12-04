@@ -265,8 +265,9 @@ cannot apply twice. Invalid transition → `409 INVALID_STATUS_TRANSITION` with
 }
 ```
 
-`name` = original filename (frontend field). `url` is always origin-relative or built
-from `cms.storage.public-base-url`; absolute filesystem paths are never returned.
+`name` = original filename (frontend field). `visibility` defaults to `Private` on
+upload; `url` is populated only for `Public` assets and is always origin-relative or
+built from `cms.storage.public-base-url`; absolute filesystem paths are never returned.
 `type` is the frontend's `MediaKind` string (`Image|Document|Video|Audio`).
 
 Uploads respond `201` with `Location: /api/v1/admin/media/{id}`. Rejections:

@@ -368,11 +368,18 @@ frontend, which allows saving incomplete drafts but blocks submit/publish.
 
 ## 11. Configuration and profiles
 
-- `application.yml` holds defaults and `${ENV_VAR:default}` placeholders only.
-- `application-dev.yml`: local PostgreSQL, permissive CORS for `http://localhost:3000`,
-  human-readable SQL logging, media root `./.data/media`.
+- `application.yml` holds defaults and `${ENV_VAR:default}` placeholders only. It sets
+  **no default profile**: an environment must state `dev`, `test` or `prod`, so a
+  deployment can never fall back to development database credentials.
+- `application-dev.yml`: local PostgreSQL (`localhost:5433/cms`, the Compose port; a
+  native service already owns 5432 on the development host), permissive CORS for
+  `http://localhost:3000`, human-readable SQL logging, media root `./.data/media`.
+- `application-test.yml`: used by Testcontainers integration tests; the datasource is
+  supplied by the container, Flyway runs, SQL logging is off.
 - `application-prod.yml`: no SQL logging, `Secure` cookies, strict CORS list, Flyway
-  `validate` only, actuator exposure limited to `health,info`.
+  `clean` disabled, actuator exposure limited to `health,info`. Every datasource and
+  CORS value is a required environment variable with **no default** — the application
+  fails to start rather than inventing one.
 - Every secret comes from the environment. Nothing sensitive has a working default.
 - `spring.jpa.hibernate.ddl-auto=validate` in every profile. Flyway owns the schema.
 

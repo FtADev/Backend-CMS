@@ -430,16 +430,34 @@ is 404.
 - Permissions: files readable by the service user and the web server group only.
   Uploaded files are never executed and the upload directory is not inside the static
   classpath.
-- Public media is served by Nginx from the media root with `X-Content-Type-Options:
-  nosniff`, `Content-Disposition: inline` only for the raster/PDF/video/audio set,
-  directory listing off, and dotfiles denied. Private media (`visibility = PRIVATE`) is
-  stored under `<media-root>/private/<yyyy>/<MM>/` which is **not** mapped in Nginx; it
-  is streamed only by `GET /api/v1/admin/media/{id}/content` after a `media:read`
-  check.
+- **Visibility defaults to `PRIVATE` for every upload.** Private files are stored under
+  `<media-root>/private/<yyyy>/<MM>/`, are **not** mapped in Nginx, and are streamed
+  only by `GET /api/v1/admin/media/{id}/content` after a `media:read` check.
+- An asset is served publicly only when the uploader explicitly sets
+  `visibility = PUBLIC`; public files are stored under `<media-root>/public/<yyyy>/<MM>/`
+  and served by Nginx with `X-Content-Type-Options: nosniff`,
+  `Content-Disposition: inline` only for the raster/PDF/video/audio set, directory
+  listing off, and dotfiles denied. `url` is returned only for public assets.
 - Deletion: allowed only when no published entry references the asset. Referencing
   drafts produce a `409 MEDIA_IN_USE` with the referencing entry ids unless
   `?force=true` and the caller has `media:manage` (forced delete removes the reference
   from drafts in the same transaction and records it in the activity log).
+
+### 13.1 Rich text content and the delivery boundary
+
+- Rich-text field values are **stored verbatim** and returned verbatim by the admin API.
+  Administrators are trusted authors, and rewriting stored content would silently change
+  what an editor approved.
+- The `delivery` module **sanitizes every HTML value before it leaves
+  `/api/v1/public/**`**, using an allowlist sanitizer (jsoup, added in Phase 7). Scripts,
+  event-handler attributes, `javascript:` URLs, `iframe`/`object`/`embed` and
+  expression-bearing inline styles are removed. Sanitization happens at read time, so it
+  also covers content published before a sanitizer rule was added.
+- The API always answers JSON; it never serves CMS content as `text/html`. Rendering
+  applications keep their own CSP, and the API does not guarantee the safety of
+  third-party embeds inside otherwise-allowed markup.
+- A unit test in Phase 7 asserts a script payload is neutralized on the public response
+  while the stored JSONB is unchanged.
 
 ---
 

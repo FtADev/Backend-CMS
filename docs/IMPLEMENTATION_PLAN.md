@@ -29,13 +29,13 @@
 
 | # | Decision | Recommendation |
 | --- | --- | --- |
-| D1 | **Spring Boot version.** The existing `pom.xml` inherits `spring-boot-starter-parent:4.2.0`; the brief requires Spring Boot 3.x. | Move to the latest stable **3.5.x** line (Java 21, Spring Framework 6.2, Spring Security 6.5, Hibernate 6.6), which is what the brief's feature set and Testcontainers 1.20+ target. Phase 1 changes the parent and group/artifact ids to `com.cms:cms-backend`. Requires approval because it rewrites the scaffold. |
+| D1 | **Spring Boot version.** The existing `pom.xml` inherits `spring-boot-starter-parent:4.2.0`; the brief requires Spring Boot 3.x. | **Approved: `3.5.16`** (Java 21, Spring Framework 6.2, Spring Security 6.5, Hibernate 6.6). Phase 1 rewrote the parent and group/artifact ids to `com.cms:cms-backend`. |
 | D2 | **Role cardinality** | One role per user (`users.role_id`), mirroring the frontend. Multi-role can be added later with a join table without breaking the API. |
 | D3 | **Public API access** | Anonymous read for `PUBLIC` content, optional API-client bearer token for higher limits/scopes. No CMS login needed, as required. |
-| D4 | **Media visibility default** | `PUBLIC` for uploads; `PRIVATE` opt-in per asset, served only by the authenticated controller. |
-| D5 | **Rich text handling** | Stored and returned verbatim (trusted administrators). Public consumers sanitize or sandbox. Server-side HTML sanitization is *not* added in v1 (adds an HTML parser dependency and can silently alter content). |
+| D4 | **Media visibility default** | **Approved with modification: `PRIVATE` is the default for every upload.** An asset becomes public only when the uploader explicitly sets `visibility = PUBLIC`; private bytes are served only by the authenticated controller. |
+| D5 | **Rich text handling** | **Approved with safeguard: stored and returned verbatim** (administrators are trusted authors), and **sanitized at the delivery boundary** — the `delivery` module sanitizes every HTML value it serves on `/api/v1/public/**` with an allowlist (jsoup, added in Phase 7). Stored content is never rewritten. |
 | D6 | **Email** | No SMTP in v1: invitations and password resets create hashed tokens; delivery is out of scope, tokens are surfaced only in dev. |
-| D7 | **Dev environment** | `docker-compose.dev.yml` with PostgreSQL 16 (and Redis from Phase 8 onward), media volume bind-mounted to the F: drive via WSL, backend run from the IDE or Maven against `localhost:5432`. |
+| D7 | **Dev environment** | `docker-compose.dev.yml` with PostgreSQL 16 (and Redis from Phase 8 onward); media root is host-side (`MEDIA_ROOT`, F: drive). The backend runs from the IDE or Maven against `localhost:5433` — the Compose port, chosen because this host already runs a native PostgreSQL on 5432. |
 | D8 | **Frontend repository v2** | Phase 9 proposes the resource-specific contract; until approved, a diff-based HTTP adapter keeps the current interface working. |
 | D9 | **Scheduler** | Spring `@Scheduled` every 30 s + conditional `UPDATE … WHERE status='SCHEDULED' AND scheduled_at <= now()`. Single instance is fine; Redis lock arrives with the Redis phase. |
 | D10 | **Nginx** | Not part of the Spring build; a reference `deploy/nginx/forma.conf` is produced in Phase 6 and documented. |
@@ -315,7 +315,7 @@ regenerated and committed.
 | JDK 21 | Installed at `C:\Software\openjdk-21.0.1` and exported as `JAVA_HOME`; the `java` on `PATH` is still 1.8.0_361 | Use `./mvnw` (it honours `JAVA_HOME`) or prefix commands with `"$JAVA_HOME/bin/java"`. No system change is made by the build. |
 | Maven | Not on `PATH`; `mvnw` 3.3.4 resolves Maven 3.10.2 and runs on JDK 21 (verified) | Always use `./mvnw`; no system install needed. |
 | Docker CLI | 29.9.3 installed | — |
-| Docker daemon | Not running (`dockerDesktopLinuxEngine` pipe missing) | Docker Desktop must be started before any Testcontainers test; Phase 1 reports this as a blocker instead of substituting H2 if it is still down. |
+| Docker daemon | Now running (Docker Desktop, engine 29.9.3) | Testcontainers runs `postgres:16-alpine` locally; no H2 fallback exists. |
 | PostgreSQL | Provided by `docker-compose.dev.yml` (Phase 1) | — |
 
 ---
@@ -330,3 +330,63 @@ regenerated and committed.
 - File inventory (created/modified) and test totals reported by the tool output.
 - Explicit statement of anything not verified.
 - **Stop and wait for approval.**
+
+---
+
+## 8. Phase 1 report (2026-12-04)
+
+**Status: complete — awaiting review.** `./mvnw -B verify` → **BUILD SUCCESS**.
+
+| Acceptance criterion | Result | Evidence |
+| --- | --- | --- |
+| Spring Boot 3.5.16 and Java 21 | Done | `pom.xml`; `spring-boot:3.5.16:repackage` in the build log |
+| Maven dependencies compatible and resolved | Done | Build success, dependency BOM manages Testcontainers 1.21.x |
+| PostgreSQL 16 connection working | Done | Dev startup against Compose `postgres:16-alpine` (16.16) |
+| Flyway configured and first migration executed | Done | `Successfully applied 1 migration to schema "public", now at version v1` |
+| JPA configured with `ddl-auto: validate` | Done | `application.yml`; startup validated against the migrated schema (no entity yet) |
+| Development, test and production profiles | Done | `application-dev.yml`, `application-test.yml`, `application-prod.yml`; prod has no defaults |
+| Global exception handling | Done | One `GlobalExceptionHandler`, exercised by 5 unit tests |
+| Standard API response structure | Done | `ApiResponse`, `PageResponse`, `ApiError`/`ErrorBody`/`FieldError` |
+| Validation and error response handling | Done | `error.fields[]` assertion for bean validation; 400/404/409/500 mappings tested |
+| Swagger/OpenAPI accessible | Done | `/swagger-ui/index.html` 200, `/v3/api-docs` 200 |
+| Health endpoint working | Done | `/api/v1/admin/health` 200 and `/actuator/health` `{"status":"UP"}` |
+| Docker Compose development environment | Done | `docker compose -f docker-compose.dev.yml up -d`; container healthy |
+| Testcontainers PostgreSQL integration test passing | Done | 16 integration tests, 0 failures, 0 skipped |
+| All Phase 1 tests passing | Done | 21 tests total: 5 unit + 16 integration |
+| Documentation updated | Done | D1/D4/D5 amendments, profiles, seed matrix, new `docs/DEVELOPMENT.md` |
+
+Dev health response (live):
+
+```json
+{
+  "data": {
+    "status": "UP",
+    "database": { "status": "UP", "product": "PostgreSQL 16.16", "latencyMs": 12 },
+    "checkedAt": "2026-12-04T10:10:36Z"
+  },
+  "meta": {
+    "requestId": "f69db52d-98bc-4cc8-9174-dece2daac8b2",
+    "timestamp": "2026-12-04T10:10:36Z"
+  }
+}
+```
+
+### 8.1 Known limitations and notes for review
+
+1. **Dev database port is 5433.** This workstation already runs a native PostgreSQL on
+   5432, which silently answered the application's connection with a different password.
+   Compose publishes `${CMS_DB_PORT:-5433}` and the dev profile defaults to that URL.
+2. **`/api/v1/admin/health` is public in Phase 1.** Phase 2 decides whether the admin
+   surface keeps an anonymous health probe or moves it behind `settings:read`.
+3. **Security is a baseline only.** Stateless, deny-by-default, CSRF cookie repository,
+   JSON 401/403 handlers. Login, JWT, refresh rotation and permission checks are Phase 2;
+   no endpoint other than health, actuator and OpenAPI is reachable anonymously (asserted).
+4. **Media stays on the host.** The application runs from Maven/IDE, so Compose mounts no
+   media volume; `MEDIA_ROOT` points at the host path. A bind mount arrives only if the
+   backend is containerized later (not part of v1).
+5. **Integration tests share one container per JVM.** They fail (not skip) when Docker is
+   unavailable; `postgres:16-alpine` is pulled on first run.
+6. **`spring.profiles.active` has no default.** A process started without a profile has no
+   datasource and fails fast instead of using dev credentials.
+7. **Rich-text sanitization is documented, not implemented.** It belongs to the `delivery`
+   module in Phase 7 and adds jsoup at that point.

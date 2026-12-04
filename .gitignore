@@ -4,6 +4,14 @@ target/
 !**/src/main/**/target/
 !**/src/test/**/target/
 
+### Local configuration and runtime data ###
+.env
+.env.*
+!.env.example
+.data/
+logs/
+*.log
+
 ### STS ###
 .apt_generated
 .classpath

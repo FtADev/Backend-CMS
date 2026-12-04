@@ -207,7 +207,7 @@ Derived on every entry save; used by the media delete guard.
 unique` (uuid.ext), `relative_path varchar(300) not null unique`
 (`2026/01/uuid.jpg`), `size_bytes bigint not null`, `mime_type varchar(120) not null`,
 `media_type varchar(16) not null` (`IMAGE`, `DOCUMENT`, `VIDEO`, `AUDIO`),
-`visibility varchar(8) not null default 'PUBLIC'`, `alt varchar(500)`,
+`visibility varchar(8) not null default 'PRIVATE'` (public serving is explicit opt-in), `alt varchar(500)`,
 `caption text`, `description text`, `checksum_sha256 char(64)`, `width int`,
 `height int`, `uploaded_by uuid FK`, `created_at`, `updated_at`,
 `deleted_at timestamptz` (soft delete, file removed only after the guard passes).
@@ -372,7 +372,7 @@ the phase report. No `jsonb` expression indexes on individual fields in v1.
 
 | Version range | Content | Phase |
 | --- | --- | --- |
-| `V1` | `pgcrypto`, `users`, `roles`, `permissions`, `role_permissions` (seed 4 roles, 91 permissions), `settings` singleton row, bootstrap admin | 1 (partial) / 2 / 3 |
+| `V1` | `pgcrypto`, `users`, `roles`, `permissions`, `role_permissions` (seed 4 roles, 91 permissions), `settings` singleton row | 1 |
 | `V2` | `refresh_tokens`, `password_reset_tokens` | 2 |
 | `V3` | `content_types`, `content_type_fields`, `content_type_versions` | 4 |
 | `V4` | `entries`, `entry_versions`, `entry_relations`, `entry_media_refs`, `locales` seed | 5 |
@@ -388,7 +388,25 @@ data in the Testcontainers migration test.
 Seed data (roles, permissions, default locale, singleton settings row) is applied in
 migrations because it is reference data, not user data. The bootstrap admin is created
 by an `ApplicationRunner` guarded by "no users exist", using
-`CMS_BOOTSTRAP_ADMIN_EMAIL`/`CMS_BOOTSTRAP_ADMIN_PASSWORD`.
+`CMS_BOOTSTRAP_ADMIN_EMAIL`/`CMS_BOOTSTRAP_ADMIN_PASSWORD` (Phase 2).
+
+### 7.1 V1 seed reference data (as applied)
+
+`V1__baseline.sql` seeds **91 permissions** (13 modules × 7 actions) and four
+`system = true` roles. Grant totals are asserted by `FlywayMigrationIT`.
+
+| Role code | Grants | Notes |
+| --- | --- | --- |
+| `super-admin` | 91 | Every permission, including `users:manage` and `roles:manage`. |
+| `administrator` | 89 | All permissions except `users:manage` and `roles:manage`, which stay with super admins. |
+| `editor` | 24 | Content CRUD + publish/approve, media CRUD, page CRUD + publish, publishing read/approve, read-only configuration (content types, components, menus, settings, users, roles, activity logs). |
+| `author` | 10 | Content read/create/update, media read/create/update, read-only content types, components, pages and publishing. |
+
+The singleton settings row is seeded as `workspace_name = 'Forma'`, `cms_name = 'Forma CMS'`,
+`timezone = 'UTC'`, `default_locale = 'en'`, `fallback_locale = 'en'`.
+
+Roles are updated in Phase 3 only through the roles API; the migration is the source of
+their initial grants.
 
 ---
 
