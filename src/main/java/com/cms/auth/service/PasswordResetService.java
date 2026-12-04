@@ -1,0 +1,102 @@
+package com.cms.auth.service;
+
+import com.cms.auth.domain.PasswordResetToken;
+import com.cms.auth.domain.RevokedReason;
+import com.cms.auth.repository.PasswordResetTokenRepository;
+import com.cms.common.exception.ApiException;
+import com.cms.common.exception.ErrorCode;
+import com.cms.common.util.Hashing;
+import com.cms.security.SecurityProperties;
+import com.cms.security.ratelimit.RateLimiter;
+import com.cms.security.service.SecurityLogger;
+import com.cms.user.dto.UserAccount;
+import com.cms.user.service.UserAccountService;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.UUID;
+
+/**
+ * Password reset. {@code requestReset} never reveals whether an account exists; the
+ * token is single-use, stored as a SHA-256 hash, and expires after the configured TTL.
+ */
+@Service
+public class PasswordResetService {
+
+    private static final int PER_EMAIL_LIMIT = 3;
+    private static final Duration PER_EMAIL_WINDOW = Duration.ofMinutes(60);
+
+    private final UserAccountService userAccounts;
+    private final PasswordResetTokenRepository tokens;
+    private final PasswordPolicy passwordPolicy;
+    private final PasswordEncoder passwordEncoder;
+    private final RateLimiter rateLimiter;
+    private final ApplicationEventPublisher events;
+    private final SecurityLogger securityLogger;
+    private final SecurityProperties.Reset properties;
+
+    public PasswordResetService(UserAccountService userAccounts,
+                                PasswordResetTokenRepository tokens,
+                                PasswordPolicy passwordPolicy,
+                                PasswordEncoder passwordEncoder,
+                                RateLimiter rateLimiter,
+                                ApplicationEventPublisher events,
+                                SecurityLogger securityLogger,
+                                SecurityProperties properties) {
+        this.userAccounts = userAccounts;
+        this.tokens = tokens;
+        this.passwordPolicy = passwordPolicy;
+        this.passwordEncoder = passwordEncoder;
+        this.rateLimiter = rateLimiter;
+        this.events = events;
+        this.securityLogger = securityLogger;
+        this.properties = properties.reset();
+    }
+
+    /** Always succeeds from the caller's point of view. */
+    @Transactional
+    public void requestReset(String email) {
+        String normalized = UserAccountService.normalizeEmail(email);
+        if (!rateLimiter.tryAcquire("forgot-email", Hashing.sha256Hex(normalized), PER_EMAIL_LIMIT, PER_EMAIL_WINDOW)) {
+            securityLogger.passwordResetRequested(null);
+            return;
+        }
+        userAccounts.findByEmail(normalized).ifPresent(user -> {
+            Instant now = Instant.now();
+            tokens.invalidateOpenTokens(user.id(), now);
+            String rawToken = Hashing.newResetToken();
+            Instant expiresAt = now.plus(properties.tokenTtl());
+            tokens.save(new PasswordResetToken(UUID.randomUUID(), user.id(), Hashing.sha256Hex(rawToken), expiresAt));
+            securityLogger.passwordResetRequested(user.id());
+            events.publishEvent(new PasswordResetRequestedEvent(user.id(), user.email(), rawToken, expiresAt));
+        });
+    }
+
+    @Transactional
+    public void resetPassword(String rawToken, String newPassword) {
+        PasswordResetToken token = tokens.findByTokenHash(Hashing.sha256Hex(rawToken))
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_RESET_TOKEN, "Reset token is invalid."));
+
+        if (token.getUsedAt() != null) {
+            throw new ApiException(ErrorCode.INVALID_RESET_TOKEN, "Reset token has already been used.");
+        }
+        if (token.getExpiresAt().isBefore(Instant.now())) {
+            throw new ApiException(ErrorCode.RESET_TOKEN_EXPIRED, "Reset token has expired.");
+        }
+
+        UserAccount user = userAccounts.findById(token.getUserId())
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_RESET_TOKEN, "Reset token is invalid."));
+
+        passwordPolicy.validate(newPassword, user.email(), "password");
+        String newHash = passwordEncoder.encode(newPassword);
+        token.markUsed(Instant.now());
+
+        userAccounts.changePassword(user.id(), newHash);
+        tokens.invalidateOpenTokens(user.id(), Instant.now());
+        securityLogger.passwordResetCompleted(user.id());
+    }
+}

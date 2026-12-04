@@ -4,15 +4,28 @@ import org.springframework.http.HttpStatus;
 
 /**
  * Stable machine-readable error codes. Clients may branch on {@link #name()}; the
- * human-readable message may change. Module-specific codes are added to this catalog
- * as modules land (for example {@code ENTRY_VALIDATION_FAILED}).
+ * human-readable message may change.
  */
 public enum ErrorCode {
 
     VALIDATION_FAILED(HttpStatus.BAD_REQUEST),
     MALFORMED_REQUEST(HttpStatus.BAD_REQUEST),
+    INVALID_RESET_TOKEN(HttpStatus.BAD_REQUEST),
+    RESET_TOKEN_EXPIRED(HttpStatus.BAD_REQUEST),
+
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED),
-    FORBIDDEN(HttpStatus.FORBIDDEN),
+    INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED),
+    TOKEN_STALE(HttpStatus.UNAUTHORIZED),
+    INVALID_REFRESH_TOKEN(HttpStatus.UNAUTHORIZED),
+    TOKEN_ALREADY_ROTATED(HttpStatus.UNAUTHORIZED),
+    REFRESH_TOKEN_REUSED(HttpStatus.UNAUTHORIZED),
+    REFRESH_TOKEN_EXPIRED(HttpStatus.UNAUTHORIZED),
+    ACCOUNT_DISABLED(HttpStatus.UNAUTHORIZED),
+
+    ACCESS_DENIED(HttpStatus.FORBIDDEN),
+    CSRF_TOKEN_INVALID(HttpStatus.FORBIDDEN),
+    CSRF_ORIGIN_MISMATCH(HttpStatus.FORBIDDEN),
+
     NOT_FOUND(HttpStatus.NOT_FOUND),
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED),
     CONFLICT(HttpStatus.CONFLICT),
@@ -21,6 +34,7 @@ public enum ErrorCode {
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE),
     UNPROCESSABLE_ENTITY(HttpStatus.UNPROCESSABLE_ENTITY),
     RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS),
+    ACCOUNT_TEMPORARILY_LOCKED(HttpStatus.TOO_MANY_REQUESTS),
     DATABASE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR);
 

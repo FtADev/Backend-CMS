@@ -16,16 +16,11 @@ class HealthControllerIT extends AbstractIntegrationTest {
     private MockMvc mockMvc;
 
     @Test
-    void adminHealthReportsApplicationAndDatabaseStatus() throws Exception {
+    void adminHealthRequiresAuthentication() throws Exception {
         mockMvc.perform(get("/api/v1/admin/health"))
-                .andExpect(status().isOk())
+                .andExpect(status().isUnauthorized())
                 .andExpect(header().exists("X-Request-ID"))
-                .andExpect(jsonPath("$.data.status").value("UP"))
-                .andExpect(jsonPath("$.data.database.status").value("UP"))
-                .andExpect(jsonPath("$.data.database.product", containsString("PostgreSQL")))
-                .andExpect(jsonPath("$.data.checkedAt").isNotEmpty())
-                .andExpect(jsonPath("$.meta.requestId").isNotEmpty())
-                .andExpect(jsonPath("$.meta.timestamp").isNotEmpty());
+                .andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"));
     }
 
     @Test

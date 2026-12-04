@@ -15,7 +15,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 class FlywayMigrationIT extends AbstractIntegrationTest {
 
     private static final List<String> BASELINE_TABLES =
-            List.of("roles", "permissions", "role_permissions", "users", "settings");
+            List.of("roles", "permissions", "role_permissions", "users", "settings",
+                    "refresh_tokens", "password_reset_tokens");
 
     @Autowired
     private Flyway flyway;
@@ -24,11 +25,16 @@ class FlywayMigrationIT extends AbstractIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    void v1IsTheCurrentAppliedMigration() {
+    void allMigrationsAreAppliedInOrder() {
         var current = flyway.info().current();
         assertThat(current).isNotNull();
-        assertThat(current.getVersion().getVersion()).isEqualTo("1");
+        assertThat(current.getVersion().getVersion()).isEqualTo("2");
         assertThat(current.getState()).isEqualTo(MigrationState.SUCCESS);
+        assertThat(flyway.info().applied())
+                .extracting(info -> info.getVersion().getVersion())
+                .containsExactly("1", "2");
+        assertThat(flyway.info().applied())
+                .allSatisfy(info -> assertThat(info.getState()).isEqualTo(MigrationState.SUCCESS));
     }
 
     @Test

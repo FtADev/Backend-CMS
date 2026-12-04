@@ -10,6 +10,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,6 +32,7 @@ public class HealthController {
     }
 
     @GetMapping
+    @PreAuthorize("hasAuthority('settings:read')")
     @Operation(summary = "Application and database health")
     public ResponseEntity<ApiResponse<HealthResponse>> health() {
         long startedAt = System.nanoTime();

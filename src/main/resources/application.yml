@@ -75,3 +75,34 @@ cms:
     max-entry-bytes: ${CMS_MAX_ENTRY_BYTES:1048576}
   activity:
     retention-days: ${CMS_ACTIVITY_RETENTION_DAYS:365}
+  security:
+    jwt:
+      # No usable default: the empty value fails startup validation. Dev/test profiles
+      # supply an explicitly insecure local value; prod requires CMS_JWT_SECRET.
+      secret: ${CMS_JWT_SECRET:}
+      issuer: forma-cms
+      audience: forma-admin
+      access-ttl: PT10M
+      refresh-ttl: P14D
+      clock-skew: PT30S
+      refresh-grace: PT10S
+    cookie:
+      secure: false
+      same-site: Lax
+    login:
+      max-failures: 5
+      failure-window: PT15M
+      lockout-duration: PT15M
+    password:
+      min-length: 12
+      max-bytes: 72
+    reset:
+      token-ttl: PT30M
+      log-tokens: false
+    rate-limit:
+      login-per-ip: 10
+      login-window: PT5M
+      refresh-per-ip: 60
+      refresh-window: PT5M
+      forgot-per-ip: 5
+      forgot-window: PT15M

@@ -18,3 +18,16 @@ cms:
     allowed-origins: http://localhost:3000
   storage:
     media-root: ${java.io.tmpdir}/cms-test-media
+  security:
+    jwt:
+      secret: test-only-insecure-jwt-signing-secret-for-tests
+    cookie:
+      secure: false
+    reset:
+      log-tokens: false
+    rate-limit:
+      # The whole suite shares one application context, so the per-IP buckets are made
+      # generous; per-email lockout and the limiter itself are tested explicitly.
+      login-per-ip: 1000
+      refresh-per-ip: 1000
+      forgot-per-ip: 1000

@@ -26,3 +26,12 @@ cms:
     allowed-origins: ${CMS_CORS_ALLOWED_ORIGINS:http://localhost:3000}
   storage:
     media-root: ${MEDIA_ROOT:./.data/media}
+  security:
+    jwt:
+      # Development-only secret. Production requires CMS_JWT_SECRET and never uses this.
+      secret: ${CMS_JWT_SECRET:dev-only-insecure-jwt-signing-secret-change-me}
+    cookie:
+      secure: false
+    reset:
+      # D6: no SMTP in v1, so reset tokens are visible in the dev log only.
+      log-tokens: true

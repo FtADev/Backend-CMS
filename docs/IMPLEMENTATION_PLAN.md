@@ -390,3 +390,46 @@ Dev health response (live):
    datasource and fails fast instead of using dev credentials.
 7. **Rich-text sanitization is documented, not implemented.** It belongs to the `delivery`
    module in Phase 7 and adds jsoup at that point.
+
+---
+
+## 9. Phase 2 report (2026-12-04)
+
+**Status: complete — awaiting review.** `./mvnw -B verify` → **BUILD SUCCESS**, 80 tests
+(29 unit + 51 Testcontainers integration), 0 failures, 0 skipped.
+
+| Deliverable | Result |
+| --- | --- |
+| HS256 access tokens (10 min, `sub/tv/fam/jti/iat/exp/iss/aud`, 30 s skew) | Done — `JwtService`, 8 unit tests (round-trip, tamper, wrong secret/issuer, expiry, short/missing secret) |
+| Access + refresh cookies (`HttpOnly`, `SameSite=Lax`, refresh scoped to `/api/v1/auth`) | Done — `CookieFactory`; attributes asserted on `Set-Cookie` |
+| Refresh rotation, family tracking, 10 s grace, reuse detection, concurrency | Done — `RefreshTokenService`; replay outside grace revokes the family, two concurrent refreshes yield exactly one 204 |
+| Refresh tokens stored as SHA-256 only | Done — asserted no row contains the raw value |
+| Login lockout (5 failures / 15 min → 15 min) and generic failures | Done — identical 401 body for unknown user, wrong password and inactive user; 6th attempt 429 `ACCOUNT_TEMPORARILY_LOCKED` |
+| BCrypt strength 12, password policy (12+, 72-byte limit, common, equals email) | Done — `SecurityBeans`, `PasswordPolicy`; bootstrap hash asserted `$2…$12$` |
+| CSRF double-submit + independent Origin/Referer check | Done — token-missing 403 `CSRF_TOKEN_INVALID`, foreign/missing origin 403 `CSRF_ORIGIN_MISMATCH`, login/refresh/reset exempt |
+| RBAC from database grants, `manage` implies all, write implies read | Done — `Authorities`; effective permissions re-read per request (grant takes effect without re-login) |
+| `GET /api/v1/admin/health` behind `settings:read` | Done — 401 anonymous, 403 for author, 200 for editor/super-admin |
+| `/actuator/health` public and minimal | Done — `{"status":"UP"}` with no components |
+| Auth API (`login`, `refresh`, `logout`, `me`, `csrf`, `permissions`, `change-password`, `forgot-password`, `reset-password`) | Done — `AuthController` |
+| Password reset tokens (32 bytes, SHA-256, 30 min, single use) | Done — always-202 request, single-use and expiry tests, sessions revoked on reset |
+| Bootstrap super-admin | Done — only while `users` is empty, policy-checked, password never logged |
+| `V2__auth_tokens.sql` | Applied on the existing dev database (`now at version v2`) |
+
+**Live dev verification:** login as the bootstrapped super-admin returned 200 with cookies;
+`/api/v1/auth/me` returned the role and effective permissions; anonymous
+`/api/v1/admin/health` returned 401 and the authenticated call 200 with `PostgreSQL 16.16`;
+`/actuator/health` stayed public.
+
+### 9.1 Known limitations
+
+1. **`activity_logs` writes are Phase 8.** AUTH events are recorded by the dedicated
+   `SECURITY` logger (ids and hashes only); the table lands with the activity-log module.
+2. **API-client bearer authentication is Phase 8.** The CSRF origin filter already exempts
+   bearer requests, but no client can authenticate yet.
+3. **No email delivery (D6).** Reset tokens are surfaced only in the dev log
+   (`cms.security.reset.log-tokens=true` in `dev`, never in `prod`).
+4. **Lockout and rate limiting are in-memory** (single instance), as planned; Redis moves
+   them without changing the contract.
+5. **No token for the SPA bootstrap in the login response.** The dashboard must call
+   `GET /api/v1/auth/csrf` before its first write, and every cookie-authenticated write
+   must send `Origin` from the allowlist.

@@ -315,8 +315,9 @@ scheduled job after 30 days past `expires_at`.
   **UI preview device only**. The backend never accepts a role id from the client as
   proof of identity or authorization. Any request carrying `X-Preview-Role` or similar
   is ignored.
-- Permission matrix is exposed read-only at `GET /api/v1/admin/auth/permissions` so the
-  dashboard can render the same matrix it renders today.
+- Permission matrix is exposed read-only at `GET /api/v1/auth/permissions` so the
+  dashboard can render the same matrix it renders today (path aligned with
+  API_DESIGN.md §3 in Phase 2).
 
 ---
 
@@ -476,9 +477,14 @@ Phase 2 (in-memory, single instance), moved to Redis later with the same limits:
 | Public API per API client | 1200 / min |
 | Media upload per user | 60 / hour |
 
-Responses: `429 RATE_LIMITED` with `Retry-After`. The limiter is a filter/`HandlerInterceptor`
-using a bounded map with periodic eviction; it never blocks on external I/O and never
-stores raw IPs (store a salted hash for privacy).
+Responses: `429 RATE_LIMITED` with `Retry-After`. The limiter uses a bounded map with
+periodic eviction; it never blocks on external I/O and never stores raw IPs (salted
+SHA-256 keys only).
+
+Implementation split (Phase 2): per-IP buckets run in `AuthRateLimitFilter` before the
+CSRF filter; per-email buckets (login lockout, forgot-password) run inside the services
+because they need the request body. A locked account answers
+`429 ACCOUNT_TEMPORARILY_LOCKED`.
 
 ---
 
@@ -532,3 +538,33 @@ stores raw IPs (store a salted hash for privacy).
 | Media | traversal filename rejected; MIME mismatch rejected; oversize rejected; private asset not served anonymously; delete guard |
 | Webhooks | signature verifies with the stored secret; loopback/private URL blocked; redirect not followed; retry recorded |
 | Revocation | password change kills access tokens and refresh families |
+
+---
+
+## 18. Phase 2 implementation notes
+
+Decisions taken while implementing this specification; nothing here weakens a control.
+
+1. **Permission matrix path.** Implemented at `GET /api/v1/auth/permissions`, matching
+   API_DESIGN.md §3. §10 above was amended to the same path.
+2. **Activity records.** `activity_logs` is a Phase 8 table. Until then the dedicated
+   `SECURITY` logger records login, lockout, refresh, reuse, logout, password and CSRF
+   events with ids and hashes only. The activity-log writes described in §3.1/§7.2 are
+   added with that module; no record is silently dropped from the plan.
+3. **Rate limiting split.** Per-IP buckets live in `AuthRateLimitFilter`; per-email
+   buckets live in the services because they need the request body. Both use salted
+   SHA-256 keys and a bounded in-memory map.
+4. **Refresh rotation transaction.** Rotation holds `SELECT … FOR UPDATE` on the token
+   row. Revocation on reuse therefore happens in the same transaction, which is
+   configured `noRollbackFor = ApiException` so the revocation commits before the 401
+   is thrown. A nested transaction would deadlock against the row lock.
+5. **Stale tokens.** The JWT filter records the reason on the request, so the entry
+   point answers `401 TOKEN_STALE` (rather than a generic 401) and the SPA knows to
+   refresh instead of re-prompting.
+6. **API-client bearer exemption.** The CSRF origin filter already exempts bearer
+   requests; API-client authentication itself is Phase 8, so no exempt route exists yet.
+7. **Development secret.** `application-dev.yml` contains an explicitly insecure JWT
+   secret marked development-only; `prod` has no default and fails to start without
+   `CMS_JWT_SECRET` (≥ 32 bytes).
+8. **Foreign Origin.** The origin filter runs before the CORS filter so a disallowed
+   Origin receives `403 CSRF_ORIGIN_MISMATCH` in the standard envelope.

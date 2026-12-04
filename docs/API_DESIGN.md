@@ -35,7 +35,8 @@ Page metadata: `{ page, size, totalElements, totalPages, hasNext, requestId, tim
 | 400 | `VALIDATION_FAILED` | Bean Validation on the request |
 | 400 | `UNKNOWN_FIELD`, `UNKNOWN_PARAMETER`, `INVALID_SORT` | Bad query input |
 | 400 | `QUERY_TOO_COMPLEX` | Public API limits exceeded |
-| 401 | `INVALID_CREDENTIALS`, `UNAUTHENTICATED`, `TOKEN_STALE`, `INVALID_REFRESH_TOKEN`, `TOKEN_ALREADY_ROTATED`, `REFRESH_TOKEN_REUSED`, `REFRESH_TOKEN_EXPIRED` | Auth |
+| 400 | `INVALID_RESET_TOKEN`, `RESET_TOKEN_EXPIRED` | Password reset |
+| 401 | `UNAUTHORIZED`, `INVALID_CREDENTIALS`, `TOKEN_STALE`, `ACCOUNT_DISABLED`, `INVALID_REFRESH_TOKEN`, `TOKEN_ALREADY_ROTATED`, `REFRESH_TOKEN_REUSED`, `REFRESH_TOKEN_EXPIRED` | Auth |
 | 403 | `ACCESS_DENIED`, `CSRF_TOKEN_INVALID`, `CSRF_ORIGIN_MISMATCH`, `SELF_MODIFICATION_FORBIDDEN` | Authorization |
 | 404 | `NOT_FOUND` | Missing or invisible (drafts on public API) |
 | 409 | `CONFLICT`, `CONCURRENT_MODIFICATION`, `DUPLICATE_KEY`, `FIELD_TYPE_IMMUTABLE`, `INVALID_STATUS_TRANSITION`, `MEDIA_IN_USE`, `ROLE_IN_USE` | Domain conflict |
@@ -54,14 +55,14 @@ Page metadata: `{ page, size, totalElements, totalPages, hasNext, requestId, tim
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | POST | `/login` | anon | `LoginRequest {email, password}` → `AuthSessionResponse {user}`, sets `forma_at`/`forma_rt` |
-| POST | `/refresh` | refresh cookie | Rotates tokens; `401` codes per SECURITY.md §7 |
-| POST | `/logout` | refresh cookie | Revokes the family, clears cookies, `204` |
+| POST | `/refresh` | refresh cookie | Rotates tokens and sets new cookies; `204`; `401` codes per SECURITY.md §7 |
+| POST | `/logout` | refresh cookie | Revokes the family, clears cookies, `204` always |
 | GET | `/me` | access cookie | `CurrentUserResponse {id,name,email,role{id,name},permissions{module:action[]}}` |
 | GET | `/csrf` | anon | Sets `XSRF-TOKEN`, returns `{ token, headerName }` |
 | GET | `/permissions` | authenticated | `{ modules: [{id,label,actions:[{id,label}]}] }` — the matrix the dashboard renders |
-| POST | `/change-password` | access cookie | `{currentPassword,newPassword}`; revokes all sessions |
-| POST | `/forgot-password` | anon | `{email}` → `202` always |
-| POST | `/reset-password` | anon | `{token,password}` → `204` |
+| POST | `/change-password` | access cookie + CSRF | `{currentPassword,newPassword}`; `204`; revokes all sessions and clears cookies |
+| POST | `/forgot-password` | anon | `{email}` → `202` with no body, always (account existence is not revealed) |
+| POST | `/reset-password` | anon | `{token,password}` → `204`; single-use token, 30-minute TTL |
 
 `AuthSessionResponse.user` = `UserResponse` (never contains a hash).
 

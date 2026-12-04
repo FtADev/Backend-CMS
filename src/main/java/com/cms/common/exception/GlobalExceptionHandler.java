@@ -133,7 +133,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ApiError> handleAccessDenied(AccessDeniedException ex, HttpServletRequest request) {
-        return respond(ErrorCode.FORBIDDEN, "Access is denied.", null, request, null);
+        return respond(ErrorCode.ACCESS_DENIED, "Access is denied.", null, request, null);
     }
 
     @ExceptionHandler(Exception.class)

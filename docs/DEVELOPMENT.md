@@ -72,14 +72,48 @@ Secrets are never committed; `.env` is ignored and only `.env.example` is tracke
 | --- | --- | --- |
 | `http://localhost:8080/swagger-ui.html` | public | Swagger UI |
 | `http://localhost:8080/v3/api-docs` | public | OpenAPI 3 document |
-| `http://localhost:8080/api/v1/admin/health` | public (Phase 1) | Application + database status |
+| `http://localhost:8080/api/v1/auth/login` | public | Email + password login (sets cookies) |
+| `http://localhost:8080/api/v1/auth/csrf` | public | Issues the `XSRF-TOKEN` cookie |
+| `http://localhost:8080/api/v1/auth/me` | access cookie | Identity, role and effective permissions |
+| `http://localhost:8080/api/v1/admin/health` | `settings:read` | Application + database status |
 | `http://localhost:8080/actuator/health` | public | Minimal liveness/readiness |
 
-Everything else is authenticated by default. Phase 2 adds login/refresh and the
-permission gate; the health route then moves behind `settings:read` if the operations
-screen requires it.
-
+Everything else is authenticated by default; `@PreAuthorize` adds the permission gate.
 Every response carries `X-Request-ID`; error responses repeat it as `error.traceId`.
+
+### 4.1 Creating the first administrator
+
+There is no seeded user. Set both variables before the first start:
+
+```bash
+CMS_BOOTSTRAP_ADMIN_EMAIL=you@example.com \
+CMS_BOOTSTRAP_ADMIN_PASSWORD='a-password-of-12-plus-characters' \
+SPRING_PROFILES_ACTIVE=dev ./mvnw spring-boot:run
+```
+
+The initializer only runs while the users table is empty, stores a BCrypt(12) hash,
+assigns `super-admin`, and never logs the password. Omitting either variable skips
+creation. The password must satisfy the policy (12+ characters, not common, not the
+email).
+
+### 4.2 Trying authentication with curl
+
+```bash
+# 1. Log in; cookies land in cookies.txt (forma_at on /, forma_rt on /api/v1/auth)
+curl -s -c cookies.txt -X POST http://localhost:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -H 'Origin: http://localhost:3000' \
+  -d '{"email":"you@example.com","password":"a-password-of-12-plus-characters"}'
+
+# 2. Bootstrap the CSRF token (cookie + body token)
+curl -s -b cookies.txt -c cookies.txt http://localhost:8080/api/v1/auth/csrf
+
+# 3. Read the current user
+curl -s -b cookies.txt http://localhost:8080/api/v1/auth/me
+```
+
+Cookie-authenticated writes need both the `XSRF-TOKEN` cookie and the matching
+`X-XSRF-TOKEN` header, and an `Origin` from `CMS_CORS_ALLOWED_ORIGINS`.
 
 ---
 

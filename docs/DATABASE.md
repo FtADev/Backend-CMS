@@ -95,20 +95,20 @@ unique `(module, action)`. Seeded once by migration: 13 modules × 7 actions.
 | `id` | uuid PK | |
 | `user_id` | uuid not null FK → users `on delete cascade` | |
 | `family_id` | uuid not null | login session / rotation family |
-| `token_hash` | char(64) not null | hex SHA-256, unique |
+| `token_hash` | varchar(64) not null | hex SHA-256, unique (varchar, not char, so JPA does not pad) |
 | `parent_id` | uuid FK → refresh_tokens | rotation chain |
 | `replaced_by_id` | uuid FK → refresh_tokens | forward link |
 | `issued_at` | timestamptz not null | |
 | `expires_at` | timestamptz not null | family absolute expiry |
 | `revoked_at` | timestamptz | |
 | `revoked_reason` | varchar(32) | `LOGOUT`, `ROTATED`, `REUSE_DETECTED`, `PASSWORD_CHANGED`, `ADMIN_REVOKED`, `ACCOUNT_DISABLED` |
-| `ip_hash` / `user_agent_hash` | char(64) | privacy-preserving context |
+| `ip_hash` / `user_agent_hash` | varchar(64) | privacy-preserving context (salted SHA-256) |
 
 Indexes: `uq_refresh_tokens_hash (token_hash)`, `idx_refresh_tokens_family (family_id)`,
 `idx_refresh_tokens_user (user_id, expires_at)`.
 
-**`password_reset_tokens`** — `id`, `user_id`, `token_hash` unique, `expires_at`,
-`used_at`, `created_at`.
+**`password_reset_tokens`** — `id`, `user_id`, `token_hash varchar(64)` unique,
+`expires_at`, `used_at`, `created_at`.
 
 ### 3.2 Content model
 
@@ -373,7 +373,7 @@ the phase report. No `jsonb` expression indexes on individual fields in v1.
 | Version range | Content | Phase |
 | --- | --- | --- |
 | `V1` | `pgcrypto`, `users`, `roles`, `permissions`, `role_permissions` (seed 4 roles, 91 permissions), `settings` singleton row | 1 |
-| `V2` | `refresh_tokens`, `password_reset_tokens` | 2 |
+| `V2` | `refresh_tokens`, `password_reset_tokens` (**applied**) | 2 |
 | `V3` | `content_types`, `content_type_fields`, `content_type_versions` | 4 |
 | `V4` | `entries`, `entry_versions`, `entry_relations`, `entry_media_refs`, `locales` seed | 5 |
 | `V5` | `media_assets` | 6 |

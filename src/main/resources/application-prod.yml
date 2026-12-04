@@ -35,3 +35,12 @@ cms:
     allowed-origins: ${CMS_CORS_ALLOWED_ORIGINS}
   storage:
     media-root: ${MEDIA_ROOT}
+  security:
+    jwt:
+      # No default: startup fails without a secret of at least 32 bytes.
+      secret: ${CMS_JWT_SECRET}
+    cookie:
+      secure: true
+      same-site: Lax
+    reset:
+      log-tokens: false
