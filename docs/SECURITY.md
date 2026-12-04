@@ -79,9 +79,15 @@ hardware key support, SAML/OIDC federation.
 - Password reset: `POST /auth/forgot-password` always returns `202` with an empty body;
   if the account exists, a single-use token (32 random bytes, SHA-256 stored, 30 min
   TTL) is created. Email delivery is out of scope for v1 — the token is recorded and,
-  in dev, logged to the application log only when `cms.security.log-reset-tokens=true`.
-  `POST /auth/reset-password` consumes the token, sets the new password, revokes all
-  sessions, and writes an activity record.
+  in dev, logged to the application log only when `cms.security.reset.log-tokens=true`.
+  `POST /auth/reset-password` consumes the token under a `SELECT … FOR UPDATE` row lock,
+  sets the new password, bumps `token_version`, and revokes every refresh-token family of
+  the user — password update, token consumption and session revocation all in one
+  transaction, so a reset either ends every session or changes nothing. A refresh token
+  issued before the reset can never be used afterwards. Two concurrent submissions of the
+  same token are serialized by the row lock: exactly one succeeds and the other is
+  rejected with `INVALID_RESET_TOKEN`. The activity record is added with the Phase 8
+  activity-log module.
 
 ### 3.3 Session model
 
@@ -278,12 +284,15 @@ scheduled job after 30 days past `expires_at`.
   `/api/v1/auth/logout` **when authentication came from cookies**.
 - Exempt: `POST /api/v1/auth/login`, `/auth/refresh`, `/auth/forgot-password`,
   `/auth/reset-password` (no session to protect; protected by SameSite, rotation and
-  rate limits), all `GET`/`HEAD`/`OPTIONS`, and requests authenticated with an API
-  client bearer token (no ambient cookie authority).
+  rate limits), all `GET`/`HEAD`/`OPTIONS`, and requests that carry **no session cookie
+  at all** — this is what makes future API-client bearer requests CSRF-safe, since a
+  bearer header is not ambient and a browser never attaches it to a cross-site request.
 - Additional defence: for cookie-authenticated non-GET requests, verify `Origin`
   (falling back to `Referer`) is in the allowed-origins list; mismatch → 403
   `CSRF_ORIGIN_MISMATCH`. This is implemented as a small filter, independent of the
-  token check, so a stolen CSRF cookie alone is not enough.
+  token check, so a stolen CSRF cookie alone is not enough. The exemption is decided by
+  cookie authority alone: **the presence of an `Authorization: Bearer` header never
+  skips the check** for a request that also carries `forma_at`/`forma_rt`.
 - The SPA bootstraps the token from `GET /api/v1/auth/csrf`. A missing/invalid token →
   `403 CSRF_TOKEN_INVALID` with the standard error envelope.
 - CSRF failures are logged at INFO with the path and origin, never with the token.
@@ -538,6 +547,9 @@ because they need the request body. A locked account answers
 | Media | traversal filename rejected; MIME mismatch rejected; oversize rejected; private asset not served anonymously; delete guard |
 | Webhooks | signature verifies with the stored secret; loopback/private URL blocked; redirect not followed; retry recorded |
 | Revocation | password change kills access tokens and refresh families |
+| Password reset | reset revokes every refresh family issued before it (old refresh token → 401); all rows carry `revoked_reason = PASSWORD_CHANGED` |
+| Reset token race | two concurrent submissions of one token → exactly one reset succeeds, the other returns `INVALID_RESET_TOKEN` |
+| CSRF + bearer | a cookie-authenticated write is origin-checked even when it also sends `Authorization: Bearer`; a bearer-only request is not origin-blocked |
 
 ---
 
@@ -561,10 +573,21 @@ Decisions taken while implementing this specification; nothing here weakens a co
 5. **Stale tokens.** The JWT filter records the reason on the request, so the entry
    point answers `401 TOKEN_STALE` (rather than a generic 401) and the SPA knows to
    refresh instead of re-prompting.
-6. **API-client bearer exemption.** The CSRF origin filter already exempts bearer
-   requests; API-client authentication itself is Phase 8, so no exempt route exists yet.
+6. **Bearer and CSRF.** The origin filter keys off cookie authority only, never off the
+   presence of an `Authorization: Bearer` header. A bearer-only request carries no ambient
+   authority and is therefore exempt; a request with session cookies is origin-checked
+   even if it also presents a bearer header. API-client authentication itself is Phase 8,
+   at which point this rule already holds without changes.
 7. **Development secret.** `application-dev.yml` contains an explicitly insecure JWT
    secret marked development-only; `prod` has no default and fails to start without
    `CMS_JWT_SECRET` (≥ 32 bytes).
 8. **Foreign Origin.** The origin filter runs before the CORS filter so a disallowed
    Origin receives `403 CSRF_ORIGIN_MISMATCH` in the standard envelope.
+9. **Password reset ends sessions.** A reset revokes every refresh-token family of the
+   user (§7) with `revoked_reason = PASSWORD_CHANGED` — the same reason as an
+   authenticated password change, because the cause is identical: the credential changed.
+   The bump of `token_version` invalidates outstanding access tokens.
+10. **Single-use reset tokens are lock-serialized.** `resetPassword` reads the token with
+   `SELECT … FOR UPDATE`, so a second concurrent submission waits for the first to commit
+   and then sees `used_at` set. No conditional-update retry loop is needed, and the
+   password write and session revocation commit atomically with the consumption.

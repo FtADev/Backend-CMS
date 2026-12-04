@@ -31,6 +31,7 @@ public class PasswordResetService {
     private static final Duration PER_EMAIL_WINDOW = Duration.ofMinutes(60);
 
     private final UserAccountService userAccounts;
+    private final RefreshTokenService refreshTokens;
     private final PasswordResetTokenRepository tokens;
     private final PasswordPolicy passwordPolicy;
     private final PasswordEncoder passwordEncoder;
@@ -40,6 +41,7 @@ public class PasswordResetService {
     private final SecurityProperties.Reset properties;
 
     public PasswordResetService(UserAccountService userAccounts,
+                                RefreshTokenService refreshTokens,
                                 PasswordResetTokenRepository tokens,
                                 PasswordPolicy passwordPolicy,
                                 PasswordEncoder passwordEncoder,
@@ -48,6 +50,7 @@ public class PasswordResetService {
                                 SecurityLogger securityLogger,
                                 SecurityProperties properties) {
         this.userAccounts = userAccounts;
+        this.refreshTokens = refreshTokens;
         this.tokens = tokens;
         this.passwordPolicy = passwordPolicy;
         this.passwordEncoder = passwordEncoder;
@@ -76,9 +79,15 @@ public class PasswordResetService {
         });
     }
 
+    /**
+     * Consumes the reset token and replaces the password. The row lock, the password
+     * update, the token consumption and the revocation of every refresh-token family all
+     * run in this one transaction ({@link RefreshTokenService#revokeAllSessions} joins it),
+     * so a reset either ends every session or changes nothing.
+     */
     @Transactional
     public void resetPassword(String rawToken, String newPassword) {
-        PasswordResetToken token = tokens.findByTokenHash(Hashing.sha256Hex(rawToken))
+        PasswordResetToken token = tokens.findByTokenHashForUpdate(Hashing.sha256Hex(rawToken))
                 .orElseThrow(() -> new ApiException(ErrorCode.INVALID_RESET_TOKEN, "Reset token is invalid."));
 
         if (token.getUsedAt() != null) {
@@ -96,6 +105,8 @@ public class PasswordResetService {
         token.markUsed(Instant.now());
 
         userAccounts.changePassword(user.id(), newHash);
+        // A reset is a credential change: every session that existed before it ends.
+        refreshTokens.revokeAllSessions(user.id(), RevokedReason.PASSWORD_CHANGED);
         tokens.invalidateOpenTokens(user.id(), Instant.now());
         securityLogger.passwordResetCompleted(user.id());
     }

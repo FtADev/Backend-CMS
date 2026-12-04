@@ -22,8 +22,13 @@ import java.util.Set;
 /**
  * Second CSRF defence, independent of the token: a cookie-authenticated unsafe request
  * must carry an {@code Origin} (or {@code Referer}) from the configured allowlist. A
- * stolen CSRF cookie alone is therefore not enough. Bearer-token requests have no
- * ambient cookie authority and are exempt.
+ * stolen CSRF cookie alone is therefore not enough.
+ *
+ * <p>The check is driven by cookie authority only. An {@code Authorization: Bearer}
+ * header is not ambient — a browser does not attach it to a cross-site request — so a
+ * bearer-only request needs no origin check. A bearer header never exempts a request
+ * that also carries session cookies, which keeps this filter correct once API-client
+ * bearer authentication arrives.
  */
 public class CsrfOriginFilter extends OncePerRequestFilter {
 
@@ -43,8 +48,7 @@ public class CsrfOriginFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         if (SAFE_METHODS.contains(request.getMethod().toUpperCase())
-                || !hasCookieAuthority(request)
-                || hasBearerToken(request)) {
+                || !hasCookieAuthority(request)) {
             chain.doFilter(request, response);
             return;
         }
@@ -70,11 +74,6 @@ public class CsrfOriginFilter extends OncePerRequestFilter {
     private static boolean hasCookieAuthority(HttpServletRequest request) {
         return CookieFactory.read(request, CookieFactory.ACCESS_COOKIE) != null
                 || CookieFactory.read(request, CookieFactory.REFRESH_COOKIE) != null;
-    }
-
-    private static boolean hasBearerToken(HttpServletRequest request) {
-        String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
-        return authorization != null && authorization.regionMatches(true, 0, "Bearer ", 0, 7);
     }
 
     private static String originOf(String referer) {

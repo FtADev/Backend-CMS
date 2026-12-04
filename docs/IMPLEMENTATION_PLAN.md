@@ -406,12 +406,12 @@ Dev health response (live):
 | Refresh tokens stored as SHA-256 only | Done — asserted no row contains the raw value |
 | Login lockout (5 failures / 15 min → 15 min) and generic failures | Done — identical 401 body for unknown user, wrong password and inactive user; 6th attempt 429 `ACCOUNT_TEMPORARILY_LOCKED` |
 | BCrypt strength 12, password policy (12+, 72-byte limit, common, equals email) | Done — `SecurityBeans`, `PasswordPolicy`; bootstrap hash asserted `$2…$12$` |
-| CSRF double-submit + independent Origin/Referer check | Done — token-missing 403 `CSRF_TOKEN_INVALID`, foreign/missing origin 403 `CSRF_ORIGIN_MISMATCH`, login/refresh/reset exempt |
+| CSRF double-submit + independent Origin/Referer check | Done — token-missing 403 `CSRF_TOKEN_INVALID`, foreign/missing origin 403 `CSRF_ORIGIN_MISMATCH`, login/refresh/reset exempt; the origin check keys off cookies only, so a bearer header never exempts a cookie-authenticated request |
 | RBAC from database grants, `manage` implies all, write implies read | Done — `Authorities`; effective permissions re-read per request (grant takes effect without re-login) |
 | `GET /api/v1/admin/health` behind `settings:read` | Done — 401 anonymous, 403 for author, 200 for editor/super-admin |
 | `/actuator/health` public and minimal | Done — `{"status":"UP"}` with no components |
 | Auth API (`login`, `refresh`, `logout`, `me`, `csrf`, `permissions`, `change-password`, `forgot-password`, `reset-password`) | Done — `AuthController` |
-| Password reset tokens (32 bytes, SHA-256, 30 min, single use) | Done — always-202 request, single-use and expiry tests, sessions revoked on reset |
+| Password reset tokens (32 bytes, SHA-256, 30 min, single use) | Done — always-202 request, single-use and expiry tests; consumption takes a `SELECT … FOR UPDATE` row lock so concurrent submissions succeed exactly once; password write, consumption and revocation of every refresh family commit in one transaction |
 | Bootstrap super-admin | Done — only while `users` is empty, policy-checked, password never logged |
 | `V2__auth_tokens.sql` | Applied on the existing dev database (`now at version v2`) |
 
@@ -433,3 +433,29 @@ Dev health response (live):
 5. **No token for the SPA bootstrap in the login response.** The dashboard must call
    `GET /api/v1/auth/csrf` before its first write, and every cookie-authenticated write
    must send `Origin` from the allowlist.
+
+### 9.2 Review hardening (2026-12-04)
+
+Three findings from the Phase 2 security review were fixed before approval:
+
+1. **Reset now ends every session.** `PasswordResetService` calls
+   `RefreshTokenService.revokeAllSessions(…, PASSWORD_CHANGED)` inside the same
+   transaction as the password write and the token consumption. A refresh token issued
+   before the reset is rejected afterwards and every row for the user ends up revoked.
+   Covered by `PasswordResetIT.resetRevokesEveryRefreshTokenIssuedBeforeIt` (two
+   sessions, both refused, zero unrevoked rows).
+2. **Single-use tokens are lock-serialized.** `resetPassword` reads the token with
+   `SELECT … FOR UPDATE` (`PasswordResetTokenRepository.findByTokenHashForUpdate`), so a
+   concurrent submission blocks until the winner commits and is then rejected. Covered by
+   `PasswordResetConcurrencyIT.concurrentResetsWithTheSameTokenSucceedExactlyOnce`, which
+   drives two threads through the service against PostgreSQL with a start barrier and
+   asserts exactly one 204 and one 400 `INVALID_RESET_TOKEN`.
+3. **Bearer headers no longer weaken CSRF.** `CsrfOriginFilter` exempts a request only
+   when it carries no session cookie; an `Authorization: Bearer` header never skips the
+   origin check. This keeps cookie-authenticated requests protected and remains correct
+   for Phase 8 API-client bearer authentication. Covered by
+   `CsrfCorsIT.bearerHeaderDoesNotExemptCookieAuthenticatedWritesFromOriginChecks` and
+   `CsrfCorsIT.bearerOnlyRequestIsNotSubjectToTheOriginCheck`.
+
+`./mvnw -B verify` after these changes: **BUILD SUCCESS**, 84 tests (29 unit + 55
+integration).

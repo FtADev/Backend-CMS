@@ -7,9 +7,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockCookie;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -61,6 +63,32 @@ class PasswordResetIT extends AbstractAuthIT {
 
         assertThat(loginRequest(email, PASSWORD).getResponse().getStatus()).isEqualTo(401);
         assertThat(loginRequest(email, NEW_PASSWORD).getResponse().getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    void resetRevokesEveryRefreshTokenIssuedBeforeIt() throws Exception {
+        String email = uniqueEmail("reset-refresh");
+        UUID userId = createUser(email, PASSWORD, "author");
+        Session first = login(email, PASSWORD);
+        Session second = login(email, PASSWORD);
+
+        reset(requestResetToken(email));
+
+        for (Session session : List.of(first, second)) {
+            mockMvc.perform(post("/api/v1/auth/refresh")
+                            .cookie(new MockCookie("forma_rt", session.refreshToken()))
+                            .header(HttpHeaders.ORIGIN, ORIGIN))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.error.code").value("REFRESH_TOKEN_REUSED"));
+        }
+
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from refresh_tokens where user_id = ? and revoked_at is null",
+                Integer.class, userId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("""
+                select count(*) from refresh_tokens
+                 where user_id = ? and revoked_reason = 'PASSWORD_CHANGED'
+                """, Integer.class, userId)).isEqualTo(2);
     }
 
     @Test

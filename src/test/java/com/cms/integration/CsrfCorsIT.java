@@ -78,6 +78,31 @@ class CsrfCorsIT extends AbstractAuthIT {
     }
 
     @Test
+    void bearerHeaderDoesNotExemptCookieAuthenticatedWritesFromOriginChecks() throws Exception {
+        String email = uniqueEmail("csrf-bearer-cookie");
+        createUser(email, PASSWORD, "author");
+        Session session = login(email, PASSWORD);
+
+        mockMvc.perform(authenticated(post("/api/v1/auth/change-password"), session)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + session.accessToken())
+                        .header("X-XSRF-TOKEN", session.csrfToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(changePasswordBody())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("CSRF_ORIGIN_MISMATCH"));
+    }
+
+    @Test
+    void bearerOnlyRequestIsNotSubjectToTheOriginCheck() throws Exception {
+        // No cookies: a bearer header carries no ambient authority, so the origin filter
+        // lets the request through and the token itself decides the outcome.
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer not-a-session-token"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REFRESH_TOKEN"));
+    }
+
+    @Test
     void loginIsExemptFromCsrf() throws Exception {
         String email = uniqueEmail("csrf-login");
         createUser(email, PASSWORD, "author");

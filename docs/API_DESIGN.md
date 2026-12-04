@@ -62,7 +62,7 @@ Page metadata: `{ page, size, totalElements, totalPages, hasNext, requestId, tim
 | GET | `/permissions` | authenticated | `{ modules: [{id,label,actions:[{id,label}]}] }` — the matrix the dashboard renders |
 | POST | `/change-password` | access cookie + CSRF | `{currentPassword,newPassword}`; `204`; revokes all sessions and clears cookies |
 | POST | `/forgot-password` | anon | `{email}` → `202` with no body, always (account existence is not revealed) |
-| POST | `/reset-password` | anon | `{token,password}` → `204`; single-use token, 30-minute TTL |
+| POST | `/reset-password` | anon | `{token,password}` → `204`; single-use token, 30-minute TTL; revokes every session of the user in the same transaction |
 
 `AuthSessionResponse.user` = `UserResponse` (never contains a hash).
 
