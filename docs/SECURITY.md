@@ -1,0 +1,516 @@
+# Forma CMS — Security Specification
+
+> Status: **Phase 0 deliverable — for review.**
+> Normative: all security-relevant code must follow this document. If an
+> implementation needs to deviate, this document is amended in the same change and
+> the deviation is listed in the phase report.
+
+---
+
+## 1. Principles
+
+1. **Deny by default.** Every endpoint requires authentication and a permission
+   unless it is listed in §11.2 (public surface) or §4.2 (anonymous auth endpoints).
+2. **Authorization is server-side and data-driven.** Permissions come from the
+   database (roles → permission grants). No branch in the codebase says
+   `if (role.equals("administrator"))`.
+3. **No secret crosses the wire to JavaScript.** Tokens live in `HttpOnly` cookies.
+   The only JS-readable cookie is the CSRF token, which is not a credential.
+4. **One place per concern.** JWT parsing lives in `security.jwt`; cookie creation in
+   `security.cookie`; all exception→HTTP mapping in `common.exception`.
+5. **Fail closed.** Missing configuration (no JWT secret, no CORS list in prod) stops
+   startup rather than silently disabling a control.
+6. **Never log credentials.** No password, access token, refresh token, CSRF token,
+   API client secret, webhook secret or Authorization header is ever logged, stored in
+   the activity log, or returned in an error.
+
+---
+
+## 2. Threat model (summary)
+
+| Threat | Control |
+| --- | --- |
+| Credential stuffing / brute force | Generic login failure, per-IP and per-account rate limit, temporary lockout with backoff, BCrypt cost 12 |
+| Token theft from XSS | `HttpOnly` cookies, strict CSP on the SPA, no tokens in storage, JSON responses only |
+| CSRF on cookie-authenticated writes | Double-submit CSRF token, `SameSite=Lax`, `Origin`/`Referer` verification, no state-changing GET |
+| Refresh token replay | Hashed storage, single-use rotation, family-wide revocation on reuse |
+| Privilege escalation | Permission checks at method level + service level; role selection from the client is ignored |
+| IDOR | Every by-id admin read/write goes through the owning module's service, which applies permission and existence checks; public by-id reads only match published rows |
+| Path traversal / upload abuse | Server-generated filenames, magic-byte verification, extension allowlist, path containment check, size limit, no execution |
+| SSRF via webhooks | https-only, DNS resolution checked against private/loopback ranges, no redirects, short timeouts, optional host allowlist |
+| SQL/JSONB injection | Parameterized queries only; JSONB filter paths from a server-side allowlist |
+| Media hotlinking of private assets | Private media served only by an authenticated controller, never from the Nginx public root |
+| Log leakage | Structured logging with an explicit denylist; request bodies not logged on auth routes |
+
+Out of scope for v1: full CSP authoring for the frontend, WAF rules, DDoS mitigation,
+hardware key support, SAML/OIDC federation.
+
+---
+
+## 3. Authentication
+
+### 3.1 Login
+
+- `POST /api/v1/auth/login` with `{ "email", "password" }`.
+- Email is normalized (trim + lowercase) before lookup.
+- Password verification is BCrypt; when the user does not exist, the service still
+  performs a dummy BCrypt comparison against a fixed hash so response time does not
+  reveal account existence.
+- On failure: `401 INVALID_CREDENTIALS` with the message `"Invalid email or password."`
+  — identical for unknown user, wrong password, and inactive user. Inactive users are
+  logged in the security log with their user id.
+- On success: issue access + refresh cookies, update `last_login_at`, bump nothing
+  (token version unchanged), write an `AUTH_LOGIN_SUCCEEDED` activity record.
+- Lockout: after 5 consecutive failures for the same email within 15 minutes, reject
+  with `429 ACCOUNT_TEMPORARILY_LOCKED` for 15 minutes even with the correct password.
+  Tracked in memory in Phase 2 (single instance); moved to Redis in the Redis phase.
+  Failures and lockouts are logged with email hashed, never the password.
+
+### 3.2 Passwords
+
+- BCrypt, strength **12** (`BCryptPasswordEncoder(12)`).
+- Policy: minimum 12 characters, maximum 128 (BCrypt truncates at 72 bytes — reject
+  longer than 72 *bytes* with `PASSWORD_TOO_LONG` rather than silently truncating),
+  must not be in a small built-in common-password denylist, must not equal the email.
+- Password hashes never leave the persistence layer: `User` has no getter exposure in
+  DTOs; `UserResponse` simply has no field for it.
+- Password change (self): requires current password, revokes all refresh tokens,
+  increments `users.token_version` (invalidates access tokens on next request).
+- Password reset: `POST /auth/forgot-password` always returns `202` with an empty body;
+  if the account exists, a single-use token (32 random bytes, SHA-256 stored, 30 min
+  TTL) is created. Email delivery is out of scope for v1 — the token is recorded and,
+  in dev, logged to the application log only when `cms.security.log-reset-tokens=true`.
+  `POST /auth/reset-password` consumes the token, sets the new password, revokes all
+  sessions, and writes an activity record.
+
+### 3.3 Session model
+
+- A "session" is a refresh-token **family** (`family_id`). Logging in creates a new
+  family. Access tokens carry the `fam` claim so revocation can be reasoned about.
+- `users.token_version` is a global credential epoch: bumped on password change,
+  deactivation, or role change. Any access token with a stale `tv` is rejected
+  immediately (401 `TOKEN_STALE`).
+
+---
+
+## 4. JWT
+
+### 4.1 Access token
+
+- Algorithm: **HS256**, secret ≥ 32 bytes from `CMS_JWT_SECRET` (startup fails if
+  missing or shorter). Secret rotation is out of v1 scope; the property is a single
+  value so a key-id mechanism can be added later without a schema change.
+- TTL: **10 minutes** (`cms.security.jwt.access-ttl: PT10M`).
+- Claims: `sub` (user UUID), `tv` (token version), `fam` (family UUID), `jti`
+  (random UUID), `iat`, `exp`, `iss` (`forma-cms`), `aud` (`forma-admin`).
+- Claims deliberately **excluded**: email, name, role names, permissions. Authorization
+  data is loaded server-side per request, so a permission change takes effect without
+  waiting for token expiry.
+- Validation: signature, `exp` with 30 s clock skew, `iss`, `aud`, `sub` present,
+  `tv` equals the current user token version, user active.
+- Tokens are never placed in URLs, never in response bodies, never in `localStorage`.
+
+### 4.2 Unauthenticated (but not public business) endpoints
+
+| Endpoint | Notes |
+| --- | --- |
+| `POST /api/v1/auth/login` | Rate limited |
+| `POST /api/v1/auth/refresh` | Requires the refresh cookie; CSRF-exempt (SameSite + rotation protect it) |
+| `POST /api/v1/auth/logout` | Requires refresh cookie; always returns 204 |
+| `POST /api/v1/auth/forgot-password` | Rate limited |
+| `POST /api/v1/auth/reset-password` | Rate limited |
+| `GET /api/v1/auth/csrf` | Issues the CSRF cookie |
+| `GET /actuator/health` | Minimal, no details |
+
+Everything else under `/api/v1/admin/**` is authenticated.
+
+### 4.3 JWT validation filter
+
+`JwtAuthenticationFilter` runs after the API-client filter:
+
+1. Skip if the request already has an authentication (API client) or no access cookie.
+2. Parse and validate the token; on any failure, do **not** authenticate and continue
+   the chain (the entry point will produce 401 for protected routes). Never write a
+   response body from the filter except for rate limiting.
+3. Load the user + role + granted permissions through a per-request query; build
+   `UsernamePasswordAuthenticationToken` with authorities `module:action`.
+4. Store a `CurrentUser` principal (`id`, `email`, `roleId`, `tokenVersion`) in the
+   request-scoped `SecurityContext`.
+
+---
+
+## 5. Authorization
+
+### 5.1 Model
+
+- Permission catalog: `module` × `action` where modules are the frontend's
+  `PERMISSION_MODULES` (`content`, `content-types`, `components`, `media`, `pages`,
+  `publishing`, `users`, `roles`, `menus`, `api-management`, `webhooks`, `settings`,
+  `activity-logs`) and actions are `read`, `create`, `update`, `delete`, `publish`,
+  `approve`, `manage`.
+- Stored: `permissions(id, module, action)` (seeded, 91 rows) and
+  `role_permissions(role_id, permission_id)`.
+- A user has exactly **one** role (`users.role_id`). This mirrors the frontend's
+  `WorkspaceUser.roleId` and avoids inventing a model the UI cannot display.
+- `manage` implies every action on that module; `read` is implied by `create`,
+  `update`, `delete`, `publish`, `approve`. Implication is computed when authorities
+  are built, not stored, so a role cannot end up with contradictory grants.
+- `super-admin` is seeded with all permissions. It is still just a role: nothing in
+  code checks its id.
+
+### 5.2 Enforcement points
+
+1. **Controller**: `@PreAuthorize("hasAuthority('content:update')")` on each handler.
+   This is the primary gate and is mandatory on every admin endpoint.
+2. **Service**: additional context rules that a permission alone cannot express:
+   - `publishing` requires `publishing:publish` **or** `content:publish` for the
+     transition being attempted; approving own content requires `publishing:approve`.
+   - Users cannot deactivate or change the role of their own account through the admin
+     API (`409 SELF_MODIFICATION_FORBIDDEN`).
+   - A user must have `roles:manage` to grant a role containing `roles:manage`
+     (prevents permission laundering without `manage` being explicit).
+3. **Data**: repository queries never take an authorization decision from a request
+   parameter. The caller's identity comes from `CurrentUser`.
+
+`@EnableMethodSecurity(prePostEnabled = true)` is configured once. Anonymous access to a
+protected method results in 401, authenticated-but-unpermitted in 403, via
+`RestAuthenticationEntryPoint` and `RestAccessDeniedHandler`.
+
+### 5.3 Permission changes and revocation
+
+- Permission changes take effect on the next request (authorities are loaded per
+  request, not from the token).
+- Role changes bump the target user's `token_version`, so their access token is
+  invalid and they must refresh; refresh issues a token with the new role.
+
+---
+
+## 6. Cookies
+
+| Cookie | Value | Path | HttpOnly | Secure | SameSite | Max-Age |
+| --- | --- | --- | --- | --- | --- | --- |
+| `forma_at` | access JWT | `/` | yes | prod only | `Lax` | 10 min |
+| `forma_rt` | refresh token (opaque) | `/api/v1/auth` | yes | prod only | `Lax` (prod: `Strict` if same-site SPA) | 14 days |
+| `XSRF-TOKEN` | CSRF token (raw random) | `/` | **no** | prod only | `Lax` | session |
+
+Rules:
+- Attribute values come from `CookieProperties` (domain optional, `secure` from the
+  active profile), never hardcoded per call site.
+- Cookie values are set with `ResponseCookie` (no header string concatenation), and
+  deletion uses the same path/domain/attributes with `Max-Age=0`.
+- `forma_rt` is scoped to `/api/v1/auth` so it is not sent to content endpoints.
+- No token value is ever written to a response body, log, or activity record.
+
+---
+
+## 7. Refresh token rotation
+
+### 7.1 Token format and storage
+
+- Value: `rt_` + 32 bytes from `SecureRandom`, Base64URL-encoded (no padding).
+- Stored: `sha256(token)` hex in `refresh_tokens.token_hash` (unique index). The raw
+  value exists only in the cookie.
+- Row: `id, user_id, family_id, token_hash, parent_id, replaced_by_id, issued_at,
+  expires_at, revoked_at, revoked_reason, user_agent_hash, ip_hash`.
+- TTL: **14 days** from issue; rotation does not extend the family's absolute lifetime
+  (`family_expires_at` on the first row's `expires_at`, enforced on every rotation).
+
+### 7.2 Rotation algorithm (transactional)
+
+```
+on POST /auth/refresh:
+  raw = cookie(forma_rt); abort 401 if missing
+  hash = sha256(raw)
+  begin transaction
+    row = SELECT * FROM refresh_tokens WHERE token_hash = :hash FOR UPDATE
+    if row is null: 401 INVALID_REFRESH_TOKEN
+    if row.revoked_at is not null:
+        if row.revoked_reason = ROTATED and now - row.revoked_at < 10s:
+            commit; 401 TOKEN_ALREADY_ROTATED          // benign double-submit
+        else:
+            revoke_family(row.family_id, REUSE_DETECTED) // all rows
+            commit; 401 REFRESH_TOKEN_REUSED
+    if row.expires_at < now: commit; 401 REFRESH_TOKEN_EXPIRED
+    user = load(row.user_id); if inactive -> revoke family; 401 ACCOUNT_DISABLED
+    new = generate(); insert new row (family_id, parent_id = row.id, expires_at = family_expires_at)
+    row.revoked_at = now; row.revoked_reason = ROTATED; row.replaced_by_id = new.id
+  commit
+  set new refresh cookie + new access token cookie
+```
+
+- **Concurrency safety**: `FOR UPDATE` on the token row serializes two tabs refreshing
+  at once. The loser sees `revoked_reason = ROTATED` inside the 10-second grace window
+  and gets `401 TOKEN_ALREADY_ROTATED` **without** family revocation, so a legitimate
+  race does not log the user out or destroy the session; the winning response has
+  already set the new cookies.
+- Outside the grace window, a revoked token is treated as theft: the whole family is
+  revoked, all its rows get `revoked_reason = REUSE_DETECTED`, a `SECURITY` log entry
+  and an `AUTH_REFRESH_REUSE_DETECTED` activity record are written.
+- Failure atomicity: the new token is inserted and the old one revoked in the same
+  transaction; a cookie write failure after commit leaves a valid new row that the
+  client did not receive, which is equivalent to a lost session and is recoverable by
+  logging in again (documented, accepted).
+
+### 7.3 Revocation triggers
+
+| Event | Effect |
+| --- | --- |
+| Logout | Revoke the presented token's **family** |
+| Logout all devices (self) | Revoke every family of the user |
+| Password change / reset | Revoke every family + bump `token_version` |
+| Account deactivated | Revoke every family + bump `token_version` |
+| Refresh reuse detected | Revoke the affected family only |
+| Role changed | Bump `token_version` (access tokens die; refresh keeps working) |
+| Admin "revoke sessions" on a user | Revoke every family of that user |
+
+Revoked rows are retained (not deleted) for reuse detection and audit, and pruned by a
+scheduled job after 30 days past `expires_at`.
+
+---
+
+## 8. CSRF
+
+- Strategy: **double-submit cookie** using Spring Security's
+  `CookieCsrfTokenRepository.withHttpOnlyFalse()` with cookie `XSRF-TOKEN` and header
+  `X-XSRF-TOKEN`, plus the `CsrfTokenRequestAttributeHandler` (no BREACH masking in
+  the header path).
+- Protected: every `POST`, `PUT`, `PATCH`, `DELETE` under `/api/v1/admin/**` and
+  `/api/v1/auth/logout` **when authentication came from cookies**.
+- Exempt: `POST /api/v1/auth/login`, `/auth/refresh`, `/auth/forgot-password`,
+  `/auth/reset-password` (no session to protect; protected by SameSite, rotation and
+  rate limits), all `GET`/`HEAD`/`OPTIONS`, and requests authenticated with an API
+  client bearer token (no ambient cookie authority).
+- Additional defence: for cookie-authenticated non-GET requests, verify `Origin`
+  (falling back to `Referer`) is in the allowed-origins list; mismatch → 403
+  `CSRF_ORIGIN_MISMATCH`. This is implemented as a small filter, independent of the
+  token check, so a stolen CSRF cookie alone is not enough.
+- The SPA bootstraps the token from `GET /api/v1/auth/csrf`. A missing/invalid token →
+  `403 CSRF_TOKEN_INVALID` with the standard error envelope.
+- CSRF failures are logged at INFO with the path and origin, never with the token.
+
+---
+
+## 9. CORS
+
+- Allowed origins: `cms.cors.allowed-origins` (comma list, env
+  `CMS_CORS_ALLOWED_ORIGINS`). Dev default `http://localhost:3000`; prod has **no
+  default** and startup fails if empty.
+- `allowCredentials = true`; therefore wildcard origins are rejected at startup.
+- Allowed methods: `GET, POST, PUT, PATCH, DELETE, OPTIONS`.
+  Allowed headers: `Content-Type, X-XSRF-TOKEN, X-Requested-With, Authorization,
+  If-Match`. Exposed headers: `X-Request-Id`, `Location`.
+- `maxAge = 3600`. Preflight requests are permitted without authentication.
+- CORS is configuration only; it is never used as an authorization mechanism.
+
+---
+
+## 10. RBAC and permission checks — concrete rules
+
+- Permissions are checked with authorities named `module:action`, e.g. `media:create`.
+- Read endpoints: `module:read`. Write endpoints: the specific action; `manage`
+  satisfies any action of that module.
+- Public endpoints never consult role permissions; they are gated by publication state
+  and API-client scopes only.
+- The frontend's `snapshot.role` ("preview as Administrator/Editor/Author") is a
+  **UI preview device only**. The backend never accepts a role id from the client as
+  proof of identity or authorization. Any request carrying `X-Preview-Role` or similar
+  is ignored.
+- Permission matrix is exposed read-only at `GET /api/v1/admin/auth/permissions` so the
+  dashboard can render the same matrix it renders today.
+
+---
+
+## 11. Public API security model
+
+### 11.1 Exposure rules
+
+- `/api/v1/public/**` reads **only** `entries.published_data` for rows with
+  `status = PUBLISHED` and `published_at <= now()`. Draft, in-review, scheduled and
+  archived content is invisible; archived previously-published content is also hidden.
+- Never exposed: `author_id`, internal status, `created_at`/`updated_at` of drafts,
+  revision history, unpublished translations, internal notes, media storage paths,
+  permission or user data.
+- Response field set = fields declared `public_read = true` on the content type
+  (default true; admins can hide fields). `?fields=` may **narrow** that set; it can
+  never widen it. Unknown or non-public field names → `400 UNKNOWN_FIELD`.
+- Relations are expanded only one level by default (`?populate=author`), max depth 2,
+  max 5 populated relations per request, each capped at 25 items.
+- Pagination: `page` ≥ 0, `size` 1..100 (default 25). `sort` limited to
+  `published_at`, `created_at`, `slug`, `title` and declared sortable fields.
+- Filters: only declared fields, only the operators in §7.4 of PROJECT_STRUCTURE.md;
+  at most 10 filter clauses and 5 values per `in`. Violations → 400
+  `QUERY_TOO_COMPLEX`.
+- Responses are `Cache-Control: public, max-age=60` for collection reads and
+  `public, max-age=300` for single documents, with an `ETag` derived from the
+  published revision. Admin responses are always `Cache-Control: no-store`.
+- 404 (not 403) for unpublished or non-existent slugs, so the API does not reveal the
+  existence of drafts.
+
+### 11.2 Public endpoints (exhaustive)
+
+| Method | Path |
+| --- | --- |
+| GET | `/api/v1/public/content-types` |
+| GET | `/api/v1/public/content-types/{apiId}` |
+| GET | `/api/v1/public/{apiId}` |
+| GET | `/api/v1/public/{apiId}/{slug}` |
+| GET | `/api/v1/public/locales` |
+| GET | `/api/v1/public/menus/{uid}` |
+| GET | `/api/v1/public/settings` |
+
+`{apiId}` must match a content type whose `kind = COLLECTION` (or `SINGLE`, which
+returns the single published document) and `public_api_enabled = true`. Anything else
+is 404.
+
+### 11.3 API client authentication (optional on public reads)
+
+- Optional: anonymous public reads are allowed and rate-limited per IP. A valid API
+  client token raises the limit and unlocks `content:preview` (which is **not** used in
+  v1 public endpoints; preview will be an admin-authenticated endpoint).
+- Token: `fca_<publicId(12)>_<secret(43)>`. Only `sha256(secret)` and the display prefix
+  `fca_<publicId>_…` are stored. Lookup by `publicId`, then constant-time comparison of
+  the hash.
+- Checks: status `ACTIVE`, `expires_at` null or future, scope present for the route,
+  client not revoked. Failures are 401 with the standard envelope and are logged.
+- `last_used_at` updates at most once per 60 s per client to avoid a write per request.
+- API client tokens are unrelated to user JWTs: they never authenticate admin routes.
+
+---
+
+## 12. Webhook security
+
+- URL must be `https`. `http` is rejected at creation time and at delivery time.
+- SSRF guard before every delivery:
+  1. Resolve hostname; reject if any resolved address is loopback, private (RFC1918),
+     link-local, multicast, unspecified, or IPv6 unique-local/loopback.
+  2. Re-check after connection is established where the client exposes the peer address
+     (prevents DNS rebinding); otherwise resolve-and-pin the address.
+  3. No redirects (`followRedirects(false)`); a 3xx is a delivery failure.
+  4. Connect timeout 3 s, request timeout 5 s, response body capped at 16 KB and
+     discarded.
+  5. Optional `cms.webhooks.allowed-hosts` allowlist for high-security deployments.
+- Signing: `X-Forma-Signature: t=<unix-seconds>,v1=<hex hmac-sha256(t + "." + rawBody)>`.
+  Secret: 32 random bytes, shown once at creation/rotation, stored **encrypted**
+  (AES-256-GCM with `CMS_WEBHOOK_ENC_KEY`) because HMAC requires the plaintext at
+  delivery time. Only the prefix `whsec_xxxxxxxx` is exposed by the API.
+- Payloads contain public identifiers and event names only — no secrets, no user data
+  beyond ids already public, no draft content.
+- Delivery is asynchronous (`@Async` bounded executor, queue size limit); failures are
+  retried with exponential backoff (1 m, 5 m, 15 m, 1 h; max 5 attempts) and recorded
+  in `webhook_deliveries`. History is capped per endpoint (last 100) with retention
+  pruning after 30 days.
+- `2xx` = success; every other status, timeout and connection error is a failure.
+  Response bodies are never stored.
+
+---
+
+## 13. File upload security
+
+- Multipart limits: `spring.servlet.multipart.max-file-size=20MB`,
+  `max-request-size=25MB`, plus the configured `cms.storage.max-upload-bytes` check in
+  the service (so a settings change is enforced even if the container limit is higher).
+- Accepted types (allowlist, both extension and magic bytes must agree):
+  `jpg/jpeg`, `png`, `webp`, `gif`, `pdf`, `mp4`, `webm`, `mp3`, `wav`. SVG is
+  **rejected by default** (`cms.storage.allow-svg=false`) because of script execution;
+  if enabled, it is served with `Content-Disposition: attachment`, `nosniff`, and is
+  never inlined.
+- Magic-byte verification is implemented in `media.FileTypeDetector` (no external
+  dependency): the detected type must equal the declared MIME type family and the
+  extension's type. Mismatch → `415 UNSUPPORTED_MEDIA_TYPE`.
+- Filenames: the client filename is stored as metadata only, JSON-escaped, truncated to
+  255 chars, with control characters stripped. The stored name is
+  `UUID.randomUUID() + "." + canonicalExtension`.
+- Path: `<media-root>/<yyyy>/<MM>/<uuid>.<ext>`. The root is absolute-ized and
+  normalized at startup. Every write verifies
+  `resolved.normalize().startsWith(root.normalize())`.
+- No symlinks: target directories are created with `Files.createDirectories`; a symlink
+  in the path is rejected. Files are created with `CREATE_NEW` (never overwrite).
+- Files are written to a temp file inside the root and atomically moved; orphan cleanup
+  on metadata failure.
+- Permissions: files readable by the service user and the web server group only.
+  Uploaded files are never executed and the upload directory is not inside the static
+  classpath.
+- Public media is served by Nginx from the media root with `X-Content-Type-Options:
+  nosniff`, `Content-Disposition: inline` only for the raster/PDF/video/audio set,
+  directory listing off, and dotfiles denied. Private media (`visibility = PRIVATE`) is
+  stored under `<media-root>/private/<yyyy>/<MM>/` which is **not** mapped in Nginx; it
+  is streamed only by `GET /api/v1/admin/media/{id}/content` after a `media:read`
+  check.
+- Deletion: allowed only when no published entry references the asset. Referencing
+  drafts produce a `409 MEDIA_IN_USE` with the referencing entry ids unless
+  `?force=true` and the caller has `media:manage` (forced delete removes the reference
+  from drafts in the same transaction and records it in the activity log).
+
+---
+
+## 14. Rate limiting
+
+Phase 2 (in-memory, single instance), moved to Redis later with the same limits:
+
+| Bucket | Limit |
+| --- | --- |
+| `POST /auth/login` per IP | 10 / 5 min |
+| `POST /auth/login` per email | 5 failures / 15 min → 15 min lockout |
+| `POST /auth/refresh` per IP | 60 / 5 min |
+| `POST /auth/forgot-password` per IP | 5 / 15 min |
+| `POST /auth/forgot-password` per email | 3 / 60 min |
+| Public API per IP | 300 / min |
+| Public API per API client | 1200 / min |
+| Media upload per user | 60 / hour |
+
+Responses: `429 RATE_LIMITED` with `Retry-After`. The limiter is a filter/`HandlerInterceptor`
+using a bounded map with periodic eviction; it never blocks on external I/O and never
+stores raw IPs (store a salted hash for privacy).
+
+---
+
+## 15. Security logging
+
+- Dedicated logger `SECURITY` at INFO, always with: event name, outcome, actor id (or
+  hashed email), hashed IP, user agent family, request id. Never tokens or passwords.
+- Events: login success/failure, lockout, refresh success, refresh reuse detected,
+  logout, password change/reset, role change, permission change, account
+  activate/deactivate, API client created/revoked, webhook secret rotated, CSRF
+  failure, authorization denial (403) on admin routes, upload rejection, SSRF block.
+- Business audit trail (`activity_logs`) is separate and append-only; it records actor,
+  action, entity type/id, timestamp, and a small metadata JSONB that must pass a
+  denylist (`password`, `token`, `secret`, `authorization`, `cookie` keys are stripped).
+- Request logging (if enabled) redacts `Authorization`, `Cookie`, `Set-Cookie` and the
+  bodies of `/auth/**`.
+
+---
+
+## 16. Secrets and configuration
+
+| Secret | Env var | Notes |
+| --- | --- | --- |
+| JWT signing key | `CMS_JWT_SECRET` | ≥ 32 bytes, no default, validated at startup |
+| Webhook encryption key | `CMS_WEBHOOK_ENC_KEY` | 32 bytes base64 |
+| Database password | `CMS_DB_PASSWORD` | no default |
+| Bootstrap admin password | `CMS_BOOTSTRAP_ADMIN_PASSWORD` | only used by the dev/bootstrap migration path |
+
+- `.env.example` documents variable names with placeholder values only.
+- No secret is committed; `application.yml` contains placeholders and non-secret
+  defaults.
+- Production requires the `prod` profile; `Secure` cookies and strict CORS are
+  enforced by that profile. Running `prod` without the profile-specific secrets fails
+  at startup.
+
+---
+
+## 17. Security test requirements (must exist before a phase is approved)
+
+| Area | Test |
+| --- | --- |
+| Passwords | hash ≠ plaintext, verification, strength 12, length limits |
+| Login | success sets both cookies with correct attributes; wrong password and unknown user produce identical 401; inactive user rejected; lockout after 5 failures |
+| JWT | valid token accepted; expired rejected; wrong `iss`/`aud` rejected; tampered signature rejected; stale `tv` rejected |
+| Refresh | rotation returns a new token and revokes the old; replay outside grace revokes the family; replay inside grace does not; expired token rejected; concurrent refresh (two threads) yields exactly one success |
+| Logout | cookies cleared; family revoked; refresh with the old token fails |
+| CSRF | POST without header → 403; with header → success; API client bearer request without CSRF → success; foreign Origin → 403 |
+| CORS | allowed origin gets headers; disallowed origin does not; wildcard+credentials rejected at startup |
+| RBAC | author cannot create content type; editor cannot manage users; permission change takes effect immediately; no role-name branch exists |
+| Public API | draft/scheduled/archived invisible; unpublished slug → 404; field allowlist cannot widen; complexity limits enforced |
+| Media | traversal filename rejected; MIME mismatch rejected; oversize rejected; private asset not served anonymously; delete guard |
+| Webhooks | signature verifies with the stored secret; loopback/private URL blocked; redirect not followed; retry recorded |
+| Revocation | password change kills access tokens and refresh families |

@@ -1,0 +1,520 @@
+# Forma CMS — API Design
+
+> Status: **Phase 0 deliverable — for review.** Endpoints marked *(P4)*…*(P8)* are
+> implemented in that phase; the contract is fixed here so the frontend adapter can be
+> written against it.
+
+---
+
+## 1. Conventions
+
+| Topic | Rule |
+| --- | --- |
+| Base paths | `/api/v1/admin/**` (authenticated), `/api/v1/public/**` (anonymous, published only) |
+| Media type | `application/json; charset=utf-8`; uploads `multipart/form-data` |
+| JSON casing | camelCase (matches `types/content.ts`) |
+| IDs | UUID strings for entries, media, roles, users, menus, webhooks, API clients. Content types, components and locales expose their stable natural key (`uid`, `code`) as `id`. |
+| Timestamps | ISO-8601 UTC with `Z`, e.g. `2026-01-01T10:00:00Z` |
+| Success envelope | `{ "data": …, "meta": { … } }` |
+| Error envelope | `{ "error": { "code", "message", "traceId", "fields": [] } }` |
+| Pagination | `?page=0&size=25&sort=updatedAt,desc`; `size` capped (default 25, max 100) |
+| Filtering | documented per endpoint; unknown parameter → `400 UNKNOWN_PARAMETER` |
+| Idempotency | mutating requests may carry `Idempotency-Key`; duplicate within 24 h replays the stored result (Phase 8 for webhooks/API clients; elsewhere `If-Match`/optimistic locking) |
+| Concurrency | mutable resources return `ETag`; `PATCH`/`PUT` accept `If-Match` and answer `412` on mismatch (admin UI may also send `version`) |
+| Caching | admin: `Cache-Control: no-store`; public: `public, max-age=60/300` + `ETag` |
+| Tracing | every response carries `X-Request-Id` (echoed or generated) |
+
+Page metadata: `{ page, size, totalElements, totalPages, hasNext, requestId, timestamp }`.
+
+---
+
+## 2. Error codes
+
+| HTTP | Code | When |
+| --- | --- | --- |
+| 400 | `VALIDATION_FAILED` | Bean Validation on the request |
+| 400 | `UNKNOWN_FIELD`, `UNKNOWN_PARAMETER`, `INVALID_SORT` | Bad query input |
+| 400 | `QUERY_TOO_COMPLEX` | Public API limits exceeded |
+| 401 | `INVALID_CREDENTIALS`, `UNAUTHENTICATED`, `TOKEN_STALE`, `INVALID_REFRESH_TOKEN`, `TOKEN_ALREADY_ROTATED`, `REFRESH_TOKEN_REUSED`, `REFRESH_TOKEN_EXPIRED` | Auth |
+| 403 | `ACCESS_DENIED`, `CSRF_TOKEN_INVALID`, `CSRF_ORIGIN_MISMATCH`, `SELF_MODIFICATION_FORBIDDEN` | Authorization |
+| 404 | `NOT_FOUND` | Missing or invisible (drafts on public API) |
+| 409 | `CONFLICT`, `CONCURRENT_MODIFICATION`, `DUPLICATE_KEY`, `FIELD_TYPE_IMMUTABLE`, `INVALID_STATUS_TRANSITION`, `MEDIA_IN_USE`, `ROLE_IN_USE` | Domain conflict |
+| 413 | `PAYLOAD_TOO_LARGE`, `ENTRY_TOO_LARGE` | Size |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | Upload MIME/extension mismatch |
+| 422 | `ENTRY_VALIDATION_FAILED`, `SCHEMA_INVALID`, `COMPONENT_CYCLE`, `COMPONENT_DEPTH_EXCEEDED` | Domain rules |
+| 429 | `RATE_LIMITED`, `ACCOUNT_TEMPORARILY_LOCKED` | Limits |
+| 500 | `INTERNAL_ERROR` | Unexpected (message is generic) |
+
+`fields[]` entries: `{ "path": "data.title", "code": "REQUIRED", "message": "Title is required" }`.
+
+---
+
+## 3. Authentication — `/api/v1/auth`
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| POST | `/login` | anon | `LoginRequest {email, password}` → `AuthSessionResponse {user}`, sets `forma_at`/`forma_rt` |
+| POST | `/refresh` | refresh cookie | Rotates tokens; `401` codes per SECURITY.md §7 |
+| POST | `/logout` | refresh cookie | Revokes the family, clears cookies, `204` |
+| GET | `/me` | access cookie | `CurrentUserResponse {id,name,email,role{id,name},permissions{module:action[]}}` |
+| GET | `/csrf` | anon | Sets `XSRF-TOKEN`, returns `{ token, headerName }` |
+| GET | `/permissions` | authenticated | `{ modules: [{id,label,actions:[{id,label}]}] }` — the matrix the dashboard renders |
+| POST | `/change-password` | access cookie | `{currentPassword,newPassword}`; revokes all sessions |
+| POST | `/forgot-password` | anon | `{email}` → `202` always |
+| POST | `/reset-password` | anon | `{token,password}` → `204` |
+
+`AuthSessionResponse.user` = `UserResponse` (never contains a hash).
+
+---
+
+## 4. Users and roles
+
+### Users — `/api/v1/admin/users`
+
+| Method | Path | Permission | Notes |
+| --- | --- | --- | --- |
+| GET | `/` | `users:read` | `?search=&roleId=&active=&page&size&sort` |
+| GET | `/{id}` | `users:read` | |
+| POST | `/` | `users:create` | `CreateUserRequest {name,email,password?,roleId}`; without a password an unusable hash is stored and an activation token is generated (returned once in dev, never in prod) |
+| PATCH | `/{id}` | `users:update` | `{name?, email?, roleId?, active?}` |
+| DELETE | `/{id}` | `users:delete` | soft: sets `active=false`; self-delete → `409` |
+| POST | `/{id}/revoke-sessions` | `users:manage` | revokes every refresh family |
+| POST | `/{id}/reset-password` | `users:manage` | admin-initiated reset token |
+
+`UserResponse {id,name,email,roleId,roleName,active,createdAt,updatedAt,lastLoginAt}`.
+
+### Roles — `/api/v1/admin/roles`
+
+| Method | Path | Permission |
+| --- | --- | --- |
+| GET | `/` | `roles:read` |
+| GET | `/{code}` | `roles:read` |
+| POST | `/` | `roles:create` — `{name, description?, permissions: Record<module, action[]>}` |
+| PUT | `/{code}` | `roles:update` — full permission replacement |
+| DELETE | `/{code}` | `roles:delete` — `409 ROLE_IN_USE` if assigned; system roles cannot be deleted |
+
+`RoleResponse {id, name, description, permissions: {content:[…], …}, system, userCount}`
+where `id` is the role's `code` — the same string the frontend stores in
+`WorkspaceUser.roleId`.
+
+---
+
+## 5. Content modeling
+
+### Content types — `/api/v1/admin/content-types`
+
+| Method | Path | Permission | Notes |
+| --- | --- | --- | --- |
+| GET | `/` | `content-types:read` | `?kind=&search=` (returns full definitions — schema sizes are small) |
+| GET | `/{uid}` | `content-types:read` | |
+| POST | `/` | `content-types:create` | `CreateContentTypeRequest` |
+| PUT | `/{uid}` | `content-types:update` | replaces fields; field `key` is immutable, type immutable once entries exist |
+| DELETE | `/{uid}` | `content-types:delete` | `409` when entries exist unless `?force=true` (`content-types:manage`) |
+| PUT | `/{uid}/fields` | `content-types:update` | field-level patch: add/remove/reorder/update config |
+| GET | `/{uid}/versions` | `content-types:read` | schema history |
+| GET | `/{uid}/versions/{version}` | `content-types:read` | snapshot |
+
+```json
+POST /api/v1/admin/content-types
+{
+  "uid": "articles",
+  "apiId": "articles",
+  "name": "Articles",
+  "kind": "COLLECTION",
+  "icon": "file",
+  "description": "Editorial content",
+  "titleField": "title",
+  "fields": [
+    { "key": "title", "name": "Title", "type": "Text", "required": true, "localized": true },
+    { "key": "slug",  "name": "Slug",  "type": "UID",  "required": true },
+    { "key": "tags",  "name": "Tags",  "type": "Multi-select", "options": ["Design","Engineering"] },
+    { "key": "author","name": "Author","type": "Relation", "target": "authors", "cardinality": "one" }
+  ]
+}
+```
+
+`ContentTypeResponse` mirrors the frontend `Schema` one-to-one:
+`{id, name, api, kind, icon, description, version, titleField, fields[{key,name,type,
+required,localized,help,options,target,cardinality,min,max,minLength,maxLength,
+precision,multiple,component,components,mediaTypes,publicRead}], createdAt, updatedAt}`.
+`id` = `uid`, `api` = `apiId`, `kind` = `"Collection Type" | "Single Type" | "Component"`
+(matching the frontend's string values, not the DB enum).
+
+### Components — `/api/v1/admin/components`
+
+Same aggregate, restricted to `kind = COMPONENT`.
+
+| Method | Path | Permission |
+| --- | --- | --- |
+| GET | `/` | `components:read` |
+| GET | `/{uid}` | `components:read` |
+| POST | `/` | `components:create` — rejects cycles and nesting depth > 5 (`422 COMPONENT_CYCLE` / `COMPONENT_DEPTH_EXCEEDED`) |
+| PUT | `/{uid}` | `components:update` |
+| DELETE | `/{uid}` | `components:delete` — `409` while used by a content type field |
+| GET | `/{uid}/usage` | `components:read` — content types/fields referencing it |
+
+---
+
+## 6. Entries — `/api/v1/admin/entries`
+
+| Method | Path | Permission | Notes |
+| --- | --- | --- | --- |
+| GET | `/` | `content:read` | `?type=<uid>&locale=&status=&search=&authorId=&page&size&sort=&filter[field][op]=value` |
+| GET | `/{id}` | `content:read` | `?locale=&includeUnmapped=false` |
+| POST | `/` | `content:create` | `CreateEntryRequest`; `translationOf` links a translation group |
+| PUT | `/{id}` | `content:update` | full replacement of editable fields; `If-Match`/`version` supported |
+| PATCH | `/{id}` | `content:update` | partial `data` merge (field-level patch, internal keys preserved) |
+| DELETE | `/{id}` | `content:delete` | `409` if published unless `?force=true` (`content:manage`) |
+| POST | `/{id}/duplicate` | `content:create` | copies data as a new draft |
+| GET | `/{id}/revisions` | `content:read` | `EntryRevisionResponse[]` |
+| POST | `/{id}/revisions/{version}/restore` | `content:update` | creates a new draft from the revision |
+| GET | `/{id}/references` | `content:read` | entries that relate to this one |
+
+`EntryResponse` (mirrors the frontend `Entry` plus server metadata):
+
+```json
+{
+  "id": "0f1e…",
+  "type": "articles",
+  "title": "A Guide to Modern Design",
+  "status": "Draft",
+  "authorId": "7f2a…",
+  "locale": "en",
+  "createdAt": "2025-10-01T09:15:00Z",
+  "updatedAt": "2026-01-01T10:00:00Z",
+  "data": { "title": "…", "slug": "a-guide-to-modern-design" },
+  "slug": "a-guide-to-modern-design",
+  "translationGroupId": "9c3d…",
+  "version": 7,
+  "publishedAt": "2025-12-20T08:00:00Z",
+  "scheduledAt": null,
+  "publishedRevision": 4,
+  "hasUnpublishedChanges": true
+}
+```
+
+`hasUnpublishedChanges` is computed as `status = PUBLISHED AND data <> published_data`
+(or status ≠ PUBLISHED with a `published_data` present) so the editor can show the
+"published version stays unchanged" state.
+
+Status values on the wire are the frontend's strings: `Draft`, `In Review`,
+`Scheduled`, `Published`, `Archived` (DB stores `DRAFT`… and the mapper converts).
+
+### Entry filtering (admin)
+
+`filter[<fieldKey>][<op>]=<value>` with `op ∈ eq, ne, in, gt, gte, lt, lte, contains,
+exists`; only fields declared on the type; at most 10 clauses. Implemented with
+parameterized criteria/native JSONB access (`data ->> :key`), never string-built paths.
+
+---
+
+## 7. Publishing — `/api/v1/admin/publishing`
+
+| Method | Path | Permission | Notes |
+| --- | --- | --- | --- |
+| POST | `/entries/{id}/submit` | `content:update` | `Draft → In Review` |
+| POST | `/entries/{id}/approve` | `content:approve` or `publishing:approve` | `In Review → Published`; self-approval requires `publishing:approve` |
+| POST | `/entries/{id}/reject` | `publishing:approve` | `In Review → Draft`, optional `{reason}` (stored in activity log) |
+| POST | `/entries/{id}/publish` | `content:publish` or `publishing:publish` | `Draft|In Review|Scheduled → Published` |
+| POST | `/entries/{id}/unpublish` | `content:publish` | `Published → Draft`; snapshot retained |
+| POST | `/entries/{id}/archive` | `content:update` | `* → Archived` (from Published also hides it publicly) |
+| POST | `/entries/{id}/schedule` | `content:publish` | `{scheduledAt}` ISO instant; must be in the future |
+| DELETE | `/entries/{id}/schedule` | `content:publish` | `Scheduled → Draft` |
+| GET | `/review-queue` | `publishing:read` | entries `status = IN_REVIEW`, paged, with type/author/locale |
+| GET | `/scheduled` | `publishing:read` | entries `status = SCHEDULED`, ordered by `scheduledAt` |
+| POST | `/run-scheduler` | `publishing:manage` | manual tick (ops/debug); returns `{ processed: n }` |
+
+Every transition is a single transaction with a conditional update
+(`... WHERE id = :id AND status = :expected`), so a double click or a scheduler race
+cannot apply twice. Invalid transition → `409 INVALID_STATUS_TRANSITION` with
+`{ "from": "Draft", "to": "Published" }` in `details`.
+
+---
+
+## 8. Media — `/api/v1/admin/media`
+
+| Method | Path | Permission | Notes |
+| --- | --- | --- | --- |
+| GET | `/` | `media:read` | `?search=&mediaType=&visibility=&from=&to=&page&size&sort` |
+| GET | `/{id}` | `media:read` | metadata |
+| POST | `/` | `media:create` | `multipart/form-data`, part `file` (required), parts `alt`, `caption`, `description`, `visibility` |
+| PATCH | `/{id}` | `media:update` | `{alt?, caption?, description?, visibility?}` |
+| DELETE | `/{id}` | `media:delete` | `409 MEDIA_IN_USE` (published refs) unless `?force=true` + `media:manage` |
+| GET | `/{id}/content` | `media:read` | streams bytes (used for private assets and downloads); supports `Range` |
+| POST | `/{id}/replace` | `media:update` | new file, same id, metadata updated, old file removed after commit |
+
+`MediaResponse`:
+
+```json
+{
+  "id": "b41c…",
+  "name": "abstract-shapes.jpg",
+  "originalFilename": "abstract-shapes.jpg",
+  "type": "Image",
+  "sizeBytes": 1258291,
+  "mimeType": "image/jpeg",
+  "alt": "Architectural shapes",
+  "caption": null,
+  "description": null,
+  "visibility": "Public",
+  "url": "/media/2026/01/b41c….jpg",
+  "width": 1600,
+  "height": 1200,
+  "createdAt": "2026-01-01T10:00:00Z",
+  "updatedAt": "2026-01-01T10:00:00Z"
+}
+```
+
+`name` = original filename (frontend field). `url` is always origin-relative or built
+from `cms.storage.public-base-url`; absolute filesystem paths are never returned.
+`type` is the frontend's `MediaKind` string (`Image|Document|Video|Audio`).
+
+Uploads respond `201` with `Location: /api/v1/admin/media/{id}`. Rejections:
+`413 PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE` (extension/magic mismatch).
+
+---
+
+## 9. Locales — `/api/v1/admin/locales`
+
+| Method | Path | Permission |
+| --- | --- | --- |
+| GET | `/` | `content:read` |
+| POST | `/` | `settings:update` — `{code,label,direction,fallback,enabled}` |
+| PATCH | `/{code}` | `settings:update` |
+| DELETE | `/{code}` | `settings:update` — `409` if used by entries/menus or if it is the default |
+
+`LocaleResponse` matches the frontend `Locale` exactly:
+`{code, label, direction, fallback, enabled}` (`direction` is `"ltr"`/`"rtl"`).
+
+---
+
+## 10. Menus — `/api/v1/admin/menus`
+
+| Method | Path | Permission |
+| --- | --- | --- |
+| GET | `/` | `menus:read` (`?locale=`) |
+| GET | `/{uid}` | `menus:read` |
+| POST | `/` | `menus:create` — `{uid?, name, description?, locale, items[]}` |
+| PUT | `/{uid}` | `menus:update` — replaces the item tree |
+| DELETE | `/{uid}` | `menus:delete` |
+| PUT | `/{uid}/items` | `menus:update` — tree-only update |
+
+`MenuResponse {id, name, description, locale, items, updatedAt}` where `items` is the
+frontend's nested `MenuItem[]` (`{id,label,href,children[]}`) — flat DB rows assembled
+into a tree by the mapper. Depth ≤ 5, cyclic parents rejected.
+
+---
+
+## 11. Settings — `/api/v1/admin/settings`
+
+| Method | Path | Permission |
+| --- | --- | --- |
+| GET | `/` | `settings:read` |
+| PUT | `/` | `settings:update` (full document) |
+
+Body/response is the frontend `WorkspaceSettings` verbatim:
+`{workspaceName, cmsName, timezone, adminEmail, defaultLocale, fallbackLocale,
+maxUploadMb, pageSize, maxPageSize, previewUrlTemplate}`.
+`pageSize`/`maxPageSize` are validated (`1..100`, `pageSize ≤ maxPageSize`) and used as
+the API defaults; `maxUploadMb` is enforced on top of the servlet multipart limit.
+
+---
+
+## 12. API clients — `/api/v1/admin/api-clients`
+
+| Method | Path | Permission | Notes |
+| --- | --- | --- | --- |
+| GET | `/` | `api-management:read` | |
+| GET | `/{id}` | `api-management:read` | |
+| POST | `/` | `api-management:create` | `{name, description?, scopes[], expiresAt?}` → `201` with `token` **once** |
+| PATCH | `/{id}` | `api-management:update` | `{name?, description?, scopes?, status?, expiresAt?}` |
+| POST | `/{id}/rotate` | `api-management:manage` | new secret, old hash replaced, `token` returned once |
+| DELETE | `/{id}` | `api-management:delete` | sets `REVOKED`, keeps the row for audit |
+| GET | `/{id}/scopes` | `api-management:read` | available scopes catalog |
+
+```json
+POST /api/v1/admin/api-clients
+{ "name": "Production website",
+  "description": "Read-only content delivery",
+  "scopes": ["content:read", "media:read", "menus:read"],
+  "expiresAt": "2027-01-01T00:00:00Z" }
+
+201 { "data": { "id": "…", "name": "…", "scopes": […], "status": "Active",
+                "tokenPrefix": "fca_7c41a0b2…", "expiresAt": "…", "lastUsedAt": null,
+                "token": "fca_7c41a0b2_Xy9…" } }
+```
+
+`token` appears only in the create/rotate response, never in list/detail, and is never
+logged. `tokenPrefix` matches the frontend's `tokenPrefix` field (display only).
+
+Scope catalog: `content:read`, `content:preview`, `media:read`, `menus:read`,
+`settings:read`.
+
+---
+
+## 13. Webhooks — `/api/v1/admin/webhooks`
+
+| Method | Path | Permission | Notes |
+| --- | --- | --- | --- |
+| GET | `/` | `webhooks:read` | includes `secretPrefix`, delivery summary |
+| GET | `/{id}` | `webhooks:read` | |
+| POST | `/` | `webhooks:create` | `{name,url,events[],enabled}` → `secret` returned once + `secretPrefix` |
+| PATCH | `/{id}` | `webhooks:update` | `{name?,url?,events?,enabled?}` |
+| DELETE | `/{id}` | `webhooks:delete` | |
+| POST | `/{id}/rotate-secret` | `webhooks:manage` | new secret returned once |
+| GET | `/{id}/deliveries` | `webhooks:read` | `?page&size` (max 100 stored) |
+| POST | `/{id}/test` | `webhooks:manage` | sends a signed `ping` event |
+| POST | `/deliveries/{deliveryId}/redeliver` | `webhooks:manage` | |
+
+`WebhookResponse {id,name,url,events,enabled,secretPrefix,createdAt,
+deliveries:[{id,event,statusCode,succeeded,attemptedAt,error,attempt}]}` — exactly the
+frontend `Webhook`/`WebhookDelivery` shapes plus `attempt`.
+
+Events: `content.created`, `content.updated`, `content.published`,
+`content.unpublished`, `content.deleted`, `media.uploaded`, `media.deleted`,
+`user.created`, `user.updated`, `role.updated`, `settings.updated`.
+
+Delivery envelope sent to endpoints:
+
+```json
+{ "id": "evt_…", "type": "content.published", "occurredAt": "2026-01-01T10:00:00Z",
+  "data": { "entryId": "…", "contentType": "articles", "slug": "…", "locale": "en",
+            "status": "Published" } }
+```
+
+Headers: `X-Forma-Event`, `X-Forma-Delivery`, `X-Forma-Signature`.
+
+---
+
+## 14. Activity logs — `/api/v1/admin/activity-logs`
+
+| Method | Path | Permission |
+| --- | --- | --- |
+| GET | `/` | `activity-logs:read` — `?actorId=&action=&entityType=&entityId=&from=&to=&page&size` |
+| GET | `/{id}` | `activity-logs:read` |
+
+`ActivityLogResponse {id, actorId, actorLabel, action, entityType, entityId, summary,
+metadata, createdAt}`. Read-only; no create/delete endpoints. Metadata is already
+redacted at write time.
+
+---
+
+## 15. Public API — `/api/v1/public`
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/content-types` | Published, public-enabled types: `{id, api, name, description, kind, fields:[public fields]}` |
+| GET | `/content-types/{apiId}` | One type definition |
+| GET | `/{apiId}` | Collection documents: `?locale=&page&size&sort=&fields=&populate=&filter[field][op]=` |
+| GET | `/{apiId}/{slug}` | Single document by slug (or the only document for `SINGLE` types) |
+| GET | `/locales` | Enabled locales |
+| GET | `/menus/{uid}` | Menu tree for `?locale=` (fallback applied) |
+| GET | `/settings` | Public-safe settings subset: `{workspaceName, cmsName, defaultLocale, fallbackLocale, timezone}` |
+
+Document shape:
+
+```json
+{
+  "id": "0f1e…",
+  "type": "articles",
+  "slug": "a-guide-to-modern-design",
+  "locale": "en",
+  "publishedAt": "2026-01-01T10:00:00Z",
+  "data": {
+    "title": "A Guide to Modern Design",
+    "body": "<p>…</p>",
+    "cover_image": { "id": "b41c…", "alt": "…", "url": "/media/2026/01/b41c….jpg", "width": 1600, "height": 1200 },
+    "author": { "id": "7f2a…", "type": "authors", "slug": "jamie-lee", "data": { "full_name": "Jamie Lee" } }
+  }
+}
+```
+
+- `data` contains only fields with `public_read = true`, optionally narrowed by
+  `fields=`; relations expanded only when requested via `populate=` (max depth 2,
+  max 5 relations, 25 items each).
+- No `status`, `authorId`, `createdBy`, revision or draft fields.
+- `Cache-Control: public, max-age=60` and `ETag` from `published_revision`.
+- Unknown type, unpublished type, unpublished document → `404 NOT_FOUND`.
+- Optional `Authorization: Bearer fca_…` raises rate limits and enforces scopes.
+
+---
+
+## 16. Frontend integration mapping
+
+### 16.1 Current contract → backend
+
+`lib/content/repository.ts` is all-or-nothing; the backend is resource-oriented. The
+adapter therefore **reads with the bulk-style calls it has** and **writes per resource**.
+
+| Repository method | HTTP adapter behaviour | Backend endpoints |
+| --- | --- | --- |
+| `loadWorkspace()` | 8 parallel GETs, assembled into `WorkspaceSnapshot` | `content-types`, `components`, `entries` (all pages up to `maxPageSize`), `media`, `api-clients`, `webhooks`, `locales`, `menus`, `settings`, `roles`, `users`, `auth/me` |
+| `saveSchemas(schemas)` | diff against the last loaded list → POST/PUT/DELETE per changed item | `/admin/content-types`, `/admin/components` |
+| `saveEntries(entries)` | diff by `id` + `updatedAt` → POST/PUT/DELETE per changed item; per-item errors surface as one toast | `/admin/entries` (+ `/publishing/*` when `status` changes) |
+| `saveApiClients(clients)` | diff → POST/PATCH/DELETE; created clients return a one-time `token` | `/admin/api-clients` |
+| `saveWebhooks(hooks)` | diff → POST/PATCH/DELETE | `/admin/webhooks` |
+| `saveConfig(config)` | split into four independent writes (roles, locales, menus, users) + settings PUT; only the changed slice is sent | `/admin/roles`, `/admin/locales`, `/admin/menus`, `/admin/users`, `/admin/settings` |
+| `saveRole(role)` | **not persisted**: this is the local "preview as" role | none (client-only) |
+
+Mapping rules for values:
+
+| Frontend type | Backend representation |
+| --- | --- |
+| `Schema.id` | content type `uid` (string, used as `id` in responses) |
+| `Schema.api` | `apiId`/`api` |
+| `Schema.kind` | `"Collection Type" \| "Single Type" \| "Component"` (same strings) |
+| `Entry.type` | content type `uid` |
+| `Entry.status` | same PascalCase strings |
+| `Entry.locale` | locale `code` |
+| `Entry.data` | JSONB map keyed by field keys (identical shape) |
+| `AssetRef.id` | media UUID |
+| `EntryRef.{id,label,type}` | entry UUID + resolved title + content type `uid` |
+| `BlockInstance.{id,component,fields}` | unchanged (`component` = component `uid`) |
+| `Asset` | `MediaResponse`; `color`/`art` are presentation placeholders → `null` |
+| `ApiClient` | excluding `token` (only on create/rotate) |
+| `Webhook` | `secretPrefix` only; `deliveries` capped at 50 by the adapter |
+| `WorkspaceUser` | `UserResponse` (`roleId` = role `code`) |
+| `WorkspaceRole` | `RoleResponse` (`id` = role `code`) |
+| `Locale`, `MenuDefinition`, `WorkspaceSettings` | field-for-field identical |
+| `WorkspaceSnapshot.version`, `migrations` | not sent by the backend; the adapter keeps the local values for compatibility |
+| `WorkspaceSnapshot.role` | client-only preview role, never sent |
+
+### 16.2 Gaps the frontend must close (Phase 9, requires approval)
+
+1. **Bulk writes** — `saveEntries(entries[])` cannot express per-resource outcomes or
+   concurrency. The adapter can diff, but a lost update is only detectable if the
+   frontend sends `version`. Required change: add `version?: number` and
+   `updatedAt` passthrough on `Entry`, and a `ContentRepository` v2 with
+   `createEntry/updateEntry/deleteEntry`, `saveEntryStatus`, `createContentType/…`,
+   keeping `loadWorkspace()` as a bootstrap read.
+2. **Media is not in the repository** — `media-library.tsx` uses `initialAssets` and
+   object URLs; uploads vanish on reload. Required change: add media methods to the
+   repository and switch the view to them (`listMedia`, `uploadMedia`, `updateMedia`,
+   `deleteMedia`).
+3. **Assets in entries** — the picker must read real assets, not the seed list.
+4. **Activity logs** — currently derived from an in-memory toast log plus entries.
+   Required change: read `/admin/activity-logs`.
+5. **Auth** — `sign-in-view.tsx` is a prototype; replace with real `POST /auth/login`
+   plus a `GET /auth/me` bootstrap and CSRF header on mutations.
+6. **Role preview** — keep as a UI-only preview, clearly labelled; never send it.
+7. **Translations** — the editor locates translations by matching UID slug across
+   locales; the backend exposes `translationGroupId`. The adapter can keep slug
+   matching, but the editor should migrate to the explicit group (Phase 9).
+8. **Scheduling** — the frontend "Schedule publication" dialog collects a local
+   datetime and fakes it. Required change: call `POST /publishing/entries/{id}/schedule`
+   and display `scheduledAt` from the server.
+9. **Workspace `version`/`migrations`** — become frontend-only concerns (or disappear).
+
+None of these change the visual design; they are data-plumbing changes inside
+`lib/content/` and the affected views.
+
+---
+
+## 17. Versioning policy
+
+- `/api/v1` is frozen for the whole project. Additive changes only (new optional
+  fields, new endpoints).
+- Removing a field or changing semantics requires `/api/v2`.
+- The frontend adapter targets `v1` and ignores unknown response fields.
+- OpenAPI is generated from the code (`springdoc`) and committed as
+  `docs/openapi.json` at the end of Phase 8 for frontend consumption.

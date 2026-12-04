@@ -1,0 +1,332 @@
+# Forma CMS — Implementation Plan
+
+> Status: **Phase 0 deliverable — for review.** No phase starts before the previous one
+> is approved.
+
+---
+
+## 1. Ground rules
+
+1. One phase at a time. At the end of each phase: implement → run the phase's tests →
+   fix → self-review for architectural violations → update docs → report created and
+   modified files, test output, unresolved issues → **stop**.
+2. A phase is not "done" if any test in its gate fails or is skipped. Tests are never
+   weakened to pass.
+3. Documentation is updated in the same phase as the code it describes. A behaviour
+   change without a doc change is a defect.
+4. Migrations are append-only. An applied migration is never edited.
+5. Every endpoint lands with its permission annotation, its OpenAPI entry, and at
+   least one MockMvc test proving 401/403 for the wrong caller.
+6. No phase adds a dependency that is not already listed in the brief's stack, except
+   `springdoc-openapi-starter-webmvc-ui`, `testcontainers-postgresql`,
+   `spring-security-test`, `flyway-core`/`flyway-database-postgresql` and (phase 8)
+   `spring-boot-starter-validation`/`spring-boot-starter-actuator` — all of which are
+   part of the agreed stack.
+
+---
+
+## 2. Foundation decisions to confirm before Phase 1
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| D1 | **Spring Boot version.** The existing `pom.xml` inherits `spring-boot-starter-parent:4.2.0`; the brief requires Spring Boot 3.x. | Move to the latest stable **3.5.x** line (Java 21, Spring Framework 6.2, Spring Security 6.5, Hibernate 6.6), which is what the brief's feature set and Testcontainers 1.20+ target. Phase 1 changes the parent and group/artifact ids to `com.cms:cms-backend`. Requires approval because it rewrites the scaffold. |
+| D2 | **Role cardinality** | One role per user (`users.role_id`), mirroring the frontend. Multi-role can be added later with a join table without breaking the API. |
+| D3 | **Public API access** | Anonymous read for `PUBLIC` content, optional API-client bearer token for higher limits/scopes. No CMS login needed, as required. |
+| D4 | **Media visibility default** | `PUBLIC` for uploads; `PRIVATE` opt-in per asset, served only by the authenticated controller. |
+| D5 | **Rich text handling** | Stored and returned verbatim (trusted administrators). Public consumers sanitize or sandbox. Server-side HTML sanitization is *not* added in v1 (adds an HTML parser dependency and can silently alter content). |
+| D6 | **Email** | No SMTP in v1: invitations and password resets create hashed tokens; delivery is out of scope, tokens are surfaced only in dev. |
+| D7 | **Dev environment** | `docker-compose.dev.yml` with PostgreSQL 16 (and Redis from Phase 8 onward), media volume bind-mounted to the F: drive via WSL, backend run from the IDE or Maven against `localhost:5432`. |
+| D8 | **Frontend repository v2** | Phase 9 proposes the resource-specific contract; until approved, a diff-based HTTP adapter keeps the current interface working. |
+| D9 | **Scheduler** | Spring `@Scheduled` every 30 s + conditional `UPDATE … WHERE status='SCHEDULED' AND scheduled_at <= now()`. Single instance is fine; Redis lock arrives with the Redis phase. |
+| D10 | **Nginx** | Not part of the Spring build; a reference `deploy/nginx/forma.conf` is produced in Phase 6 and documented. |
+
+---
+
+## 3. Phases
+
+### Phase 0 — Analysis and architecture (current)
+
+**Deliverables:** `docs/PROJECT_STRUCTURE.md`, `docs/SECURITY.md`, `docs/API_DESIGN.md`,
+`docs/DATABASE.md`, `docs/IMPLEMENTATION_PLAN.md`; architecture summary, ER model,
+JSONB and snapshot strategy, Admin/Public split, media architecture, frontend mapping,
+conflict list, open decisions.
+
+**Tests:** none (no code). **Exit criteria:** user approves the documents and D1–D10.
+
+---
+
+### Phase 1 — Spring Boot foundation
+
+**Depends on:** Phase 0 approval, D1.
+
+**Deliverables**
+- `pom.xml`: Spring Boot 3.5.x parent, group `com.cms`, artifact `cms-backend`; starters
+  web, data-jpa, validation, security (wired but permissive only for the health route),
+  flyway, postgresql driver, actuator, springdoc; test starters (JUnit 5, Mockito,
+  Spring Boot Test, Security Test, Testcontainers PostgreSQL).
+- Package skeleton `com.cms.*` with `CmsApplication` (and removal of the scaffolded
+  `com.example.cmsbackend` package), `@EnableJpaAuditing`, `@EnableScheduling`,
+  `@ConfigurationPropertiesScan`.
+- `application.yml`, `application-dev.yml`, `application-prod.yml`; `.env.example`;
+  `docker-compose.dev.yml` (PostgreSQL 16, named volume, media bind mount placeholder).
+- `common.response` (`ApiResponse`, `PageResponse`, `ErrorBody`), `common.exception`
+  (`ApiException`, `ErrorCode`, `GlobalExceptionHandler`), request-id filter.
+- `config`: Jackson (ISO-8601, no timestamps-as-numbers, fail on unknown properties),
+  OpenAPI metadata, CORS properties.
+- `V1__baseline.sql`: `pgcrypto`, `users`, `roles`, `permissions`, `role_permissions`,
+  `settings` singleton, seed roles/permissions/settings.
+- `GET /api/v1/admin/health` returning app + DB status, `GET /actuator/health`.
+- Test: `CmsApplicationIT` (context loads on Testcontainers), `FlywayMigrationIT`
+  (schema applies twice cleanly, seed counts correct), `HealthControllerIT`.
+
+**Gate:** `mvn -q verify` green with Docker available; app starts on `dev` against
+compose Postgres; Flyway logs show `V1` applied.
+
+**Risks:** Docker/Testcontainers not available on this Windows host → the gate needs
+Docker Desktop with WSL2 backend; if unavailable, report it instead of mocking the DB.
+
+---
+
+### Phase 2 — Security and authentication
+
+**Depends on:** Phase 1.
+
+**Deliverables**
+- `security/`: `SecurityConfig` (stateless session, cookie JWT, CSRF double-submit,
+  CORS, entry point, access-denied handler), `JwtService`, `JwtAuthenticationFilter`,
+  `CookieFactory`, `CmsUserDetailsService`, `CurrentUser`, `AuthorizationService`.
+- `auth/`: `AuthController`, `AuthService`, `RefreshTokenService` (rotation, families,
+  reuse detection), `PasswordResetService`.
+- `V2__auth_tokens.sql`; `User` entity with BCrypt(12); bootstrap admin runner.
+- Rate limiter (in-memory) for auth endpoints; security logger.
+- Tests: unit (JWT expiry/tamper/stale `tv`, rotation, reuse, hash-only storage) and
+  integration (login cookies and attributes, identical failure responses, lockout,
+  refresh rotation, concurrent refresh, reuse revokes family, logout, CSRF matrix,
+  CORS matrix, password change revocation).
+
+**Gate:** security test suite green; no endpoint outside the §4.2 list is reachable
+anonymously (asserted by an integration test that walks the mappings).
+
+---
+
+### Phase 3 — Users, roles, permissions
+
+**Depends on:** Phase 2.
+
+**Deliverables**
+- `permission/` catalog seeding and read API; `role/` CRUD with permission replacement
+  and in-use guards; `user/` CRUD, activation, role assignment, session revocation.
+- Method security on every admin endpoint of these modules; permission matrix endpoint.
+- `V3__identity_refinements.sql` (only if needed — e.g. indexes, `system` flags).
+- Tests: RBAC matrix (author/editor/admin/super-admin/custom role), self-modification
+  guard, role deletion guard, permission change takes effect without re-login, 401/403
+  envelopes.
+
+**Gate:** every admin route has an explicit `@PreAuthorize` (asserted by a test that
+reflects over handler methods and fails on a missing annotation).
+
+---
+
+### Phase 4 — Content modeling
+
+**Depends on:** Phase 3.
+
+**Deliverables**
+- `contenttype/`: content type + field CRUD, field-key immutability, type immutability
+  once entries exist, schema versioning, `content_type_versions` snapshots.
+- `component/`: component CRUD, cycle detection, depth limit, usage query.
+- `V4__content_model.sql`.
+- Tests: field validation config round-trip, duplicate `uid`/`apiId`, key stability
+  under label rename, cycle rejection, depth rejection, schema version increments,
+  deletion guards.
+
+**Gate:** schema JSON written by the tests round-trips to the exact frontend `Schema`
+shape (asserted against a fixture copied from `types/content.ts`).
+
+---
+
+### Phase 5 — Content entries
+
+**Depends on:** Phase 4.
+
+**Deliverables**
+- `entry/`: CRUD, JSONB persistence, `FieldValueValidator`, relation and media
+  reference maintenance, revisions, pagination/filter/sort/search, localization groups.
+- `V5__entries.sql`.
+- Tests: JSONB round-trip of every field type, required/limits/options/precision,
+  relation cardinality + reverse lookup, media refs, pagination boundaries, sort
+  allowlist, filter operators, `409 CONCURRENT_MODIFICATION` under optimistic lock,
+  unmapped legacy keys preserved, entry size limit.
+
+**Gate:** real PostgreSQL only (Testcontainers); no test asserts database behaviour
+against mocks.
+
+---
+
+### Phase 6 — Media
+
+**Depends on:** Phase 5 (reference guard).
+
+**Deliverables**
+- `media/`: `FileStorage` (root from config, date dirs, UUID names, atomic move,
+  containment checks), `FileTypeDetector` (magic bytes), upload/read/update/delete,
+  public URL building, private streaming, replace, usage guard.
+- `V6__media.sql`; `deploy/nginx/forma.conf`; storage docs in `docs/MEDIA.md` (short,
+  operational: root, permissions, Nginx mapping, backup).
+- Tests: valid uploads per type, extension/MIME mismatch rejected, oversize rejected,
+  traversal filenames rejected (`../../x`, `..\\x`, absolute paths), private asset 401
+  anonymously, delete guard on published references, orphan cleanup, `Range` download.
+
+**Gate:** files land under the configured temp root in tests and are removed afterwards;
+no absolute path appears in any response (asserted).
+
+---
+
+### Phase 7 — Publishing and localization
+
+**Depends on:** Phase 5 (entries), Phase 6 (public media URLs).
+
+**Deliverables**
+- `publishing/`: status machine, submit/approve/reject/publish/unpublish/archive,
+  scheduling service + `@Scheduled` worker, review queue and scheduled list endpoints,
+  `published_data` snapshotting, `entry_versions` on publish.
+- `delivery/`: public API (content types, documents by slug, locales, menus, settings),
+  field allowlist, query limits, ETag, caching headers.
+- `locale/`: locale CRUD with fallback rules.
+- `V7__publishing.sql`.
+- Tests: every valid and invalid transition, self-approval rule, double publish is
+  idempotent, scheduler publishes due entries exactly once under two concurrent ticks,
+  cancel/reschedule, public API hides drafts/scheduled/archived, unpublished slug 404,
+  field allowlist cannot widen, complexity limits, locale fallback.
+
+**Gate:** a full lifecycle test (create → edit → submit → approve → publish → edit
+draft → public still serves old snapshot → republish → public serves new snapshot).
+
+---
+
+### Phase 8 — Remaining modules
+
+**Depends on:** Phase 7 (events for webhooks).
+
+**Deliverables**
+- `menu/` (tree CRUD, depth/cycle guards), `settings/` (singleton, validation, public
+  subset), `apiclient/` (create/rotate/revoke, hashed secret, scopes, last-used),
+  `webhook/` (endpoints, encrypted secret, HMAC signing, async delivery, retries,
+  SSRF guard, delivery history), `activitylog/` (event listener + read API).
+- `V8__remaining_modules.sql`; `docs/openapi.json` export.
+- Redis: **not** implemented; `docs/REDIS_PLAN.md` records the integration points
+  (cache keys, rate-limit migration, scheduler lock) for the later phase.
+- Tests: menu tree round-trip and cycle rejection, settings validation, API client
+  token shown once and never again, revoked client 401, scope enforcement, webhook
+  signature verification, SSRF block (loopback/private/redirect), retry backoff
+  scheduling, activity log redaction (no secrets in metadata).
+
+**Gate:** full module suite green; OpenAPI document validates (`swagger-cli`-free:
+assert it parses and contains every controller path).
+
+---
+
+### Phase 9 — Frontend integration
+
+**Depends on:** Phase 8, D8 approval.
+
+**Deliverables (backend side)**
+- Adjustments required by real frontend usage discovered during integration (small,
+  additive changes; anything larger is proposed first).
+- CORS dev origin, cookie settings for `localhost:3000`, dev seed data endpoint? (no —
+  a documented SQL seed script instead).
+
+**Deliverables (frontend side, only after explicit approval)**
+- `lib/content/http-repository.ts` implementing `ContentRepository` (v1 diff-based) and
+  the proposed v2 resource methods; `lib/api/client.ts` (fetch wrapper, CSRF header,
+  credentials, 401 → refresh → retry once).
+- Replace prototype auth, media library seed data, activity log derivation, scheduling
+  dialog, and API-client token display.
+- Verify: login, dashboard, content CRUD, modeling, media upload, publishing,
+  review queue, scheduled publications, users, roles, settings, menus, API management,
+  webhooks, activity logs.
+
+**Gate:** `npm run build` and `npm run lint` on the frontend; manual walkthrough of each
+screen against the running backend; documented list of anything not verified.
+
+---
+
+### Phase 10 — Final QA
+
+**Deliverables**
+- Full `mvn verify` (unit + integration + Testcontainers), Flyway migration test from
+  empty and from the previous version, N+1 review with SQL logging on list endpoints,
+  transaction-boundary review, authorization audit (every controller method has a
+  permission or is deliberately public), dependency vulnerability check
+  (`mvn dependency:tree` review + documented known CVEs), configuration-profile audit,
+  Docker compatibility check.
+- `docs/README.md` (run, configure, deploy), deployment instructions (env vars, Nginx,
+  media volume, backups), unresolved limitations list.
+- Fix everything critical/major found; report anything left as a limitation.
+
+**Gate:** no known critical/major defect; all documented tests pass; `openapi.json`
+regenerated and committed.
+
+---
+
+## 4. Cross-phase testing matrix (minimum)
+
+| Area | Unit | Integration (Testcontainers) |
+| --- | --- | --- |
+| Password hashing/verification | ✓ | — |
+| JWT issue/validate/expire/tamper | ✓ | ✓ (MockMvc) |
+| Refresh rotation/reuse/concurrency | ✓ | ✓ |
+| Logout/revocation | — | ✓ |
+| CSRF/CORS | — | ✓ |
+| Permission checks per module | — | ✓ |
+| Content type validation | ✓ | ✓ |
+| JSONB entry persistence | — | ✓ |
+| Relations and media refs | — | ✓ |
+| Media upload/traversal/MIME | ✓ (detector) | ✓ |
+| Publishing transitions/scheduler | ✓ (state machine) | ✓ |
+| Locales/fallback | — | ✓ |
+| Pagination/filter/sort | — | ✓ |
+| Webhooks/HMAC/SSRF | ✓ | ✓ (mock HTTP server) |
+| API clients | ✓ (hash) | ✓ |
+| Activity log redaction | ✓ | ✓ |
+| Migrations | — | ✓ |
+
+---
+
+## 5. Dependency and risk register
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Spring Boot 4.2 scaffold vs required 3.x | Phase 1 blocked until D1 approved | Rewrite `pom.xml`/package in Phase 1; nothing else depends on the scaffold |
+| Docker daemon unavailable on the dev host | Testcontainers gate cannot run | Start Docker Desktop; if it stays unavailable, report as a blocker rather than substituting H2 (see §6) |
+| Frontend bulk-write contract | Lost updates / slow saves | Diff-based adapter + optimistic locking; v2 contract proposed in Phase 9 |
+| Media on the F: drive via WSL bind mount | File permissions/performance issues | Root is configurable; test with a temp dir; document WSL mount options (`metadata`, `uid/gid`) |
+| JSONB filtering performance | Slow admin lists | Allowlisted filters + per-type GIN index only with `EXPLAIN` evidence |
+| Scheduler duplication if scaled out | Double publish | Conditional update is idempotent; Redis lock documented for scale-out |
+| fa-IR/RTL content | Validation and encoding issues | UTF-8 everywhere, locale tests with Persian values, no ASCII assumptions in slugs (slugs are ASCII, titles are not) |
+| Schema type changes on live data | Silent data loss | Type change rejected once entries exist; explicit migration flow |
+
+---
+
+## 6. Development host readiness (checked 2026-12-04)
+
+| Requirement | State | Action for Phase 1 |
+| --- | --- | --- |
+| JDK 21 | Installed at `C:\Software\openjdk-21.0.1` and exported as `JAVA_HOME`; the `java` on `PATH` is still 1.8.0_361 | Use `./mvnw` (it honours `JAVA_HOME`) or prefix commands with `"$JAVA_HOME/bin/java"`. No system change is made by the build. |
+| Maven | Not on `PATH`; `mvnw` 3.3.4 resolves Maven 3.10.2 and runs on JDK 21 (verified) | Always use `./mvnw`; no system install needed. |
+| Docker CLI | 29.9.3 installed | — |
+| Docker daemon | Not running (`dockerDesktopLinuxEngine` pipe missing) | Docker Desktop must be started before any Testcontainers test; Phase 1 reports this as a blocker instead of substituting H2 if it is still down. |
+| PostgreSQL | Provided by `docker-compose.dev.yml` (Phase 1) | — |
+
+---
+
+## 7. Definition of done per phase
+
+- Code compiles with `-Xlint` clean and no suppressions added to silence warnings.
+- The phase's tests pass on a clean database; failures are reported, not bypassed.
+- Every new endpoint appears in OpenAPI with its permission documented.
+- Docs updated (`PROJECT_STRUCTURE.md` only if structure changed, `SECURITY.md` only if
+  a security rule changed, `API_DESIGN.md` for contracts, `DATABASE.md` for schema).
+- File inventory (created/modified) and test totals reported by the tool output.
+- Explicit statement of anything not verified.
+- **Stop and wait for approval.**
