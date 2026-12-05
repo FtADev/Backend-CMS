@@ -39,7 +39,7 @@ Page metadata: `{ page, size, totalElements, totalPages, hasNext, requestId, tim
 | 401 | `UNAUTHORIZED`, `INVALID_CREDENTIALS`, `TOKEN_STALE`, `ACCOUNT_DISABLED`, `INVALID_REFRESH_TOKEN`, `TOKEN_ALREADY_ROTATED`, `REFRESH_TOKEN_REUSED`, `REFRESH_TOKEN_EXPIRED` | Auth |
 | 403 | `ACCESS_DENIED`, `CSRF_TOKEN_INVALID`, `CSRF_ORIGIN_MISMATCH`, `SELF_MODIFICATION_FORBIDDEN` | Authorization |
 | 404 | `NOT_FOUND` | Missing or invisible (drafts on public API) |
-| 409 | `CONFLICT`, `CONCURRENT_MODIFICATION`, `DUPLICATE_KEY`, `FIELD_TYPE_IMMUTABLE`, `INVALID_STATUS_TRANSITION`, `MEDIA_IN_USE`, `ROLE_IN_USE` | Domain conflict |
+| 409 | `CONFLICT`, `CONCURRENT_MODIFICATION`, `DUPLICATE_KEY`, `FIELD_KEY_IMMUTABLE`, `FIELD_TYPE_IMMUTABLE`, `FIELD_REMOVAL_FORBIDDEN`, `INVALID_STATUS_TRANSITION`, `MEDIA_IN_USE`, `ROLE_IN_USE` | Domain conflict |
 | 413 | `PAYLOAD_TOO_LARGE`, `ENTRY_TOO_LARGE` | Size |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | Upload MIME/extension mismatch |
 | 422 | `ENTRY_VALIDATION_FAILED`, `SCHEMA_INVALID`, `COMPONENT_CYCLE`, `COMPONENT_DEPTH_EXCEEDED` | Domain rules |
@@ -127,14 +127,17 @@ The catalog describes what is assignable. Mounted separately from `GET /api/v1/a
 
 | Method | Path | Permission | Notes |
 | --- | --- | --- | --- |
-| GET | `/` | `content-types:read` | `?kind=&search=` (returns full definitions — schema sizes are small) |
-| GET | `/{uid}` | `content-types:read` | |
-| POST | `/` | `content-types:create` | `CreateContentTypeRequest` |
-| PUT | `/{uid}` | `content-types:update` | replaces fields; field `key` is immutable, type immutable once entries exist |
-| DELETE | `/{uid}` | `content-types:delete` | `409` when entries exist unless `?force=true` (`content-types:manage`) |
-| PUT | `/{uid}/fields` | `content-types:update` | field-level patch: add/remove/reorder/update config |
-| GET | `/{uid}/versions` | `content-types:read` | schema history |
-| GET | `/{uid}/versions/{version}` | `content-types:read` | snapshot |
+| GET | `/` | `content-types:read` | `?kind=` (`Collection Type`/`Single Type`) and `?search=`; returns full definitions — schema sizes are small |
+| GET | `/{uid}` | `content-types:read` | Components answer `404` here |
+| POST | `/` | `content-types:create` | `CreateContentTypeRequest`; `kind` defaults to `Collection Type` |
+| PUT | `/{uid}` | `content-types:update` | replaces metadata and the full field list; `uid` is immutable |
+| DELETE | `/{uid}` | `content-types:delete` | `409` when entries exist or a relation targets it |
+| POST | `/{uid}/fields` | `content-types:update` | append one field (`201`) |
+| PUT | `/{uid}/fields` | `content-types:update` | replace and reorder the whole field list |
+| PUT | `/{uid}/fields/{key}` | `content-types:update` | update one field; a different `key` in the body → `409 FIELD_KEY_IMMUTABLE` |
+| DELETE | `/{uid}/fields/{key}` | `content-types:update` | remove one field (`204`); the title field cannot be removed |
+| GET | `/{uid}/versions` | `content-types:read` | schema history summaries |
+| GET | `/{uid}/versions/{version}` | `content-types:read` | stored snapshot document |
 
 ```json
 POST /api/v1/admin/content-types
@@ -142,7 +145,7 @@ POST /api/v1/admin/content-types
   "uid": "articles",
   "apiId": "articles",
   "name": "Articles",
-  "kind": "COLLECTION",
+  "kind": "Collection Type",
   "icon": "file",
   "description": "Editorial content",
   "titleField": "title",
@@ -160,20 +163,74 @@ POST /api/v1/admin/content-types
 required,localized,help,options,target,cardinality,min,max,minLength,maxLength,
 precision,multiple,component,components,mediaTypes,publicRead}], createdAt, updatedAt}`.
 `id` = `uid`, `api` = `apiId`, `kind` = `"Collection Type" | "Single Type" | "Component"`
-(matching the frontend's string values, not the DB enum).
+(matching the frontend's string values, not the DB enum). `createdAt`/`updatedAt` are
+ISO-8601 instants. `publicRead` is an additive, optional property on fields (the public
+delivery allowlist); it does not conflict with `FieldDef` and defaults to `true`.
+
+**Field configuration.** The 22 types are exactly the frontend `FIELD_TYPES`. `key` is
+the immutable machine key (`^[a-z][a-z0-9_]{0,63}$`) that `Entry.data` is keyed by;
+`name` is only the display label, so renaming it never changes the key. Validation is
+strict and unsupported properties are rejected, not ignored:
+
+- `options` only on `Select`/`Multi-select`/`Radio`/`Checkbox`, non-empty and unique.
+- `target` only on `Relation` and must be an existing content/single type; `cardinality`
+  is `one` or `many`.
+- `min`/`max` only on `Number`/`Decimal`, with `min <= max` and at most 6 decimals.
+- `minLength`/`maxLength` only on text-like, `Email`, `URL`, `Color` and `UID` fields.
+- `precision` only on `Decimal` (0–12); `multiple` only on media fields.
+- `component` only on `Component` and must be an existing component; `components` only
+  on `Dynamic Zone`, non-empty and unique.
+- `mediaTypes` only on media fields, values `Image`/`Document`/`Video`/`Audio`.
+
+Duplicate field keys and unsupported configuration answer `400 VALIDATION_FAILED` or
+`422 SCHEMA_INVALID` with a `fields[]` path; Persian/Unicode labels and help text are
+preserved verbatim.
+
+**Schema versioning.** Creating a schema writes version `1`. A structural change bumps
+`version` and appends an immutable snapshot in `content_type_versions` in the same
+transaction. Structural means: adding, removing or reordering fields; changing a field's
+type, flags, options, bounds, relation/component targets, media types or `publicRead`;
+changing the api id or the title field. Label-only edits (schema `name`, `description`,
+`icon`, a field's `name` or `help`) do **not** bump the version. Once entries exist,
+field types cannot change, fields cannot be removed, and the schema cannot be deleted
+(`409 FIELD_TYPE_IMMUTABLE` / `FIELD_REMOVAL_FORBIDDEN` / `CONFLICT`); adding fields is
+allowed. The entries module (Phase 5) supplies the entry check through `EntryUsagePort`.
+
+**Concurrency.** Every schema mutation takes a row lock on the content type, so
+concurrent updates cannot interleave version numbers; a failed snapshot insert rolls the
+whole change back.
 
 ### Components — `/api/v1/admin/components`
 
-Same aggregate, restricted to `kind = COMPONENT`.
+Same aggregate, restricted to `kind = COMPONENT`; responses use the same `Schema` shape.
 
 | Method | Path | Permission |
 | --- | --- | --- |
-| GET | `/` | `components:read` |
+| GET | `/` | `components:read` — `?search=` |
 | GET | `/{uid}` | `components:read` |
-| POST | `/` | `components:create` — rejects cycles and nesting depth > 5 (`422 COMPONENT_CYCLE` / `COMPONENT_DEPTH_EXCEEDED`) |
+| POST | `/` | `components:create` |
 | PUT | `/{uid}` | `components:update` |
-| DELETE | `/{uid}` | `components:delete` — `409` while used by a content type field |
+| PUT | `/{uid}/fields` | `components:update` — replace and reorder fields |
+| DELETE | `/{uid}` | `components:delete` — `409 CONFLICT` while a schema field references it |
 | GET | `/{uid}/usage` | `components:read` — content types/fields referencing it |
+
+**Reference rules.** A component may nest other components through `Component` and
+`Dynamic Zone` fields. Before persisting, the whole reference graph is rebuilt and
+checked: a direct self-reference, a two-node cycle or any indirect cycle is rejected with
+`422 COMPONENT_CYCLE`; a chain deeper than **5 components** (a content type's component
+field is level 1) is rejected with `422 COMPONENT_DEPTH_EXCEEDED`. The same depth check
+runs when a content type references a component. References must already exist, so
+components are created bottom-up.
+
+`GET /components/{uid}/usage` returns one row per referencing field:
+
+```json
+{ "component": "seo",
+  "usages": [{ "contentType": "articles", "contentTypeName": "Articles",
+               "kind": "Collection Type", "field": "seo", "fieldName": "SEO",
+               "mode": "component" }] }
+```
+`mode` is `component` or `dynamic-zone`; the query is a single statement (no N+1).
 
 ---
 

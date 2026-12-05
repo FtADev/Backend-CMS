@@ -16,7 +16,8 @@ class FlywayMigrationIT extends AbstractIntegrationTest {
 
     private static final List<String> BASELINE_TABLES =
             List.of("roles", "permissions", "role_permissions", "users", "settings",
-                    "refresh_tokens", "password_reset_tokens");
+                    "refresh_tokens", "password_reset_tokens",
+                    "content_types", "content_type_fields", "content_type_versions");
 
     @Autowired
     private Flyway flyway;
@@ -28,11 +29,11 @@ class FlywayMigrationIT extends AbstractIntegrationTest {
     void allMigrationsAreAppliedInOrder() {
         var current = flyway.info().current();
         assertThat(current).isNotNull();
-        assertThat(current.getVersion().getVersion()).isEqualTo("2");
+        assertThat(current.getVersion().getVersion()).isEqualTo("4");
         assertThat(current.getState()).isEqualTo(MigrationState.SUCCESS);
         assertThat(flyway.info().applied())
                 .extracting(info -> info.getVersion().getVersion())
-                .containsExactly("1", "2");
+                .containsExactly("1", "2", "4");
         assertThat(flyway.info().applied())
                 .allSatisfy(info -> assertThat(info.getState()).isEqualTo(MigrationState.SUCCESS));
     }

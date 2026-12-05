@@ -640,3 +640,32 @@ Decisions taken while implementing this specification; nothing here weakens a co
 8. **Soft delete.** `DELETE /api/v1/admin/users/{id}` sets `active=false`, bumps the
    credential epoch and revokes sessions; the row is retained for audit and referential
    integrity. Deactivating an already inactive user is idempotent.
+
+---
+
+## 19. Phase 4 implementation notes
+
+1. **No new permission names.** Content modelling reuses the seeded
+   `content-types:{read,create,update,delete}` and
+   `components:{read,create,update,delete}` grants; every new handler carries an explicit
+   `@PreAuthorize`, and the reflection gate now covers `ContentTypeController` and
+   `ComponentController` as well as health, users, roles and permissions.
+2. **Aggregate boundary.** Components are schemas with `kind = COMPONENT`; the component
+   endpoints answer `404` for entry types and the content-type endpoints answer `404` for
+   components. A caller cannot reach component mutation through the content-type
+   permission (or the reverse).
+3. **Graph validation before persistence.** Component references are rebuilt from the
+   stored schema graph plus the pending write, then checked for cycles (self, direct and
+   indirect) and depth. A rejected write persists nothing; the error is
+   `422 COMPONENT_CYCLE` / `422 COMPONENT_DEPTH_EXCEEDED`.
+4. **Schema immutability.** Field keys are immutable (`409 FIELD_KEY_IMMUTABLE`). Once
+   entries exist the entry-usage port reports it: field types cannot change, fields
+   cannot be removed and the schema cannot be deleted (`409 FIELD_TYPE_IMMUTABLE`,
+   `FIELD_REMOVAL_FORBIDDEN`, `CONFLICT`). Adding fields stays allowed. Phase 5 replaces
+   the Phase 4 no-entries adapter with a real query; the guard and its tests do not change.
+5. **Version integrity.** A schema mutation locks the content-type row, bumps `version`
+   when structural and inserts the snapshot in the same transaction. A failed snapshot
+   insert rolls the live change back, so the schema and its history cannot diverge.
+6. **Deletion guards.** A component referenced by any field cannot be deleted; a content
+   type that is a relation target cannot be deleted; entries (Phase 5) block content-type
+   deletion. Guards run inside the write transaction, not only in the UI.

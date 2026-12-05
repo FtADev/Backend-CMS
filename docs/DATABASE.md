@@ -142,20 +142,31 @@ Indexes: `uq_refresh_tokens_hash (token_hash)`, `idx_refresh_tokens_family (fami
 `name`, `type varchar(32)` (the 22 frontend field types), `required boolean`,
 `localized boolean`, `help text`, `options jsonb` (string array),
 `target_uid varchar(64)` (relation target `Schema.id`), `cardinality varchar(8)`
-(`ONE`/`MANY`), `min_value numeric`, `max_value numeric`, `min_length int`,
+(`one`/`many`, matching the frontend), `min_value numeric(20,6)`, `max_value numeric(20,6)`, `min_length int`,
 `max_length int`, `precision int`, `multiple boolean`, `component_uid varchar(64)`,
 `component_uids jsonb` (dynamic zone allowlist), `media_types jsonb`,
 `public_read boolean not null default true`, `position int not null`, `legacy jsonb`.
 
 Constraints: unique `(content_type_id, key)`; `check (type in (...22 values...))`;
-FK-like integrity for `target_uid`/`component_uid` is enforced in the service inside
-the same transaction (they reference `content_types.uid`, and a real FK would need a
-deferrable unique constraint that complicates renames).
+`check (cardinality in ('one','many') or cardinality is null)`; `check (position >= 0)`.
+FK-like integrity for `target_uid`/`component_uid`/`component_uids` is enforced in the
+service inside the same transaction (they reference `content_types.uid`, and a real FK
+would need a deferrable unique constraint that complicates renames). References must
+already exist, so schemas are created bottom-up (components first).
+
+Indexes: `idx_content_type_fields_component (component_uid)` and
+`idx_content_type_fields_component_uids using gin (component_uids)` serve the component
+usage query and deletion guard; `idx_content_type_fields_target (target_uid)` serves the
+relation-target delete guard.
 
 **`content_type_versions`** — `id`, `content_type_id` FK, `version int`,
 `snapshot jsonb not null` (the full schema document as returned by the API),
-`created_by`, `created_at`. Unique `(content_type_id, version)`. Used to validate or
-explain entries saved under an older schema and to render schema history.
+`created_by` (nullable, `on delete set null`), `created_at`. Unique
+`(content_type_id, version)`, index `(content_type_id, version desc)`, cascade on content
+type deletion. Append-only: a new structural version never overwrites an older snapshot.
+Version policy: create writes version 1; field/order/api-id/title-field changes bump the
+version and append a snapshot; label-only edits do not. The live row and its snapshot are
+written in one transaction, so a failed snapshot insert rolls the schema change back.
 
 **`entries`**
 

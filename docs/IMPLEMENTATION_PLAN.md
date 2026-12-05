@@ -524,3 +524,63 @@ amended to match.
   mapping and `forma-cms-postgres-data` are unchanged. Production manifests do not
   include pgAdmin.
 - `.env.example`: added the pgAdmin development placeholders.
+
+---
+
+## 12. Phase 4 report (2026-12-05)
+
+**Status: complete — awaiting review.** `./mvnw -B verify` → **BUILD SUCCESS**, 160 tests
+(29 unit + 131 Testcontainers integration), 0 failures, 0 errors, 0 skipped.
+
+| Deliverable | Result |
+| --- | --- |
+| Content type CRUD | Done — `/api/v1/admin/content-types` list/get/create/replace/delete; `kind` accepts and returns the frontend strings; `uid`/`apiId` unique and immutable |
+| Field CRUD + validation config | Done — `POST /{uid}/fields`, `PUT /{uid}/fields` (replace/reorder), `PUT /{uid}/fields/{key}`, `DELETE /{uid}/fields/{key}`; 22 frontend field types with strict per-type property rules |
+| Field-key immutability | Done — keys are immutable; a mismatched body key answers `409 FIELD_KEY_IMMUTABLE`; renaming a label never changes the key |
+| Structural immutability | Done — once entries exist, type changes/removals/deletion are rejected; the check is behind `EntryUsagePort` and proven with a stubbed adapter |
+| Schema versioning | Done — create writes version 1; structural changes bump and append snapshots; label-only edits do not; history is append-only |
+| `content_type_versions` snapshots | Done — full API document stored as JSONB, unique `(content_type_id, version)`, written in the same transaction |
+| `V4__content_model.sql` | Done — additive tables `content_types`, `content_type_fields`, `content_type_versions` with FKs, checks, unique keys, JSONB and query indexes; V1–V2 untouched |
+| Component CRUD | Done — `/api/v1/admin/components` list/get/create/replace/delete, fields replaceable |
+| Cycle detection | Done — self, direct and indirect cycles rejected with `422 COMPONENT_CYCLE` before persisting |
+| Nesting depth | Done — maximum 5 component levels (`422 COMPONENT_DEPTH_EXCEEDED`), including when a content type references a deep chain |
+| Component usage query | Done — `GET /components/{uid}/usage` in one SQL statement, `component` and `dynamic-zone` modes |
+| Component deletion guard | Done — `409 CONFLICT` while a schema field references it |
+| Frontend compatibility gate | Done — `FrontendSchemaCompatibilityIT` posts a fixture copied from `types/content.ts` (23 fields, all 22 types, components, dynamic zone, relation, Persian labels) and compares every property after the round trip |
+| Migrations | Done — clean database reaches V4; a V1+V2 database upgrades in place with users, roles, permissions, grants and settings preserved (`ContentModelMigrationIT`) |
+
+**New endpoints and permissions**
+
+| Endpoint group | Permissions |
+| --- | --- |
+| `/api/v1/admin/content-types` (+ `/fields`, `/versions`) | `content-types:read`, `content-types:create`, `content-types:update`, `content-types:delete` |
+| `/api/v1/admin/components` (+ `/fields`, `/usage`) | `components:read`, `components:create`, `components:update`, `components:delete` |
+
+All handlers are documented in OpenAPI; anonymous requests answer `401`, a user without
+the grant answers `403`, and the reflection test covers the new controllers.
+
+**Test additions (7 integration classes, 41 tests):** `ContentTypeCrudIT` (12),
+`ContentTypeFieldIT` (10), `SchemaVersioningIT` (5), `ComponentIT` (10),
+`EntryImmutabilityIT` (2), `FrontendSchemaCompatibilityIT` (1),
+`ContentModelMigrationIT` (1). `FlywayMigrationIT` now asserts V4 and the new tables;
+`AdminEndpointAuthorizationIT` asserts the new controllers are covered (≥ 20 handlers).
+Existing Phase 1–3 tests are unchanged and still green.
+
+**Query review.** Listing content types uses one fetch-join query (`EntityGraph`), the
+component usage query is a single statement, and version history is a projection that does
+not load snapshots — no N+1 in the new list/usage paths.
+
+### 12.1 Known limitations
+
+1. **Entries are Phase 5.** No entry table exists yet; the structural guards are wired
+   through `EntryUsagePort`, whose Phase 4 adapter reports “no entries”. The guard tests
+   replace it with a stub that reports entries, so Phase 5 only swaps the adapter.
+2. **No public delivery.** `/api/v1/public/content-types` and field allowlists are Phase 7
+   and remain unimplemented.
+3. **Full-list schemas.** Content-type/component lists return complete definitions without
+   pagination, by design (schema documents are small); only `kind`/`search` filter.
+4. **No force deletion.** There is no `?force=true` escape hatch for content types or
+   components; destructive deletes wait for the relation/usage guards to clear.
+5. **Activity logging** for schema changes remains Phase 8.
+6. **Components are created bottom-up.** A component reference must already exist; the
+   cycle/depth validator never persists a partial graph.

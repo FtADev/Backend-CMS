@@ -1,0 +1,157 @@
+{
+  "id": "articles",
+  "name": "Articles",
+  "api": "articles",
+  "kind": "Collection Type",
+  "icon": "file-text",
+  "description": "Editorial content for the marketing site",
+  "version": 1,
+  "titleField": "title",
+  "fields": [
+    {
+      "key": "title",
+      "name": "Title",
+      "type": "Text",
+      "required": true,
+      "localized": true,
+      "help": "Shown in lists and previews",
+      "minLength": 3,
+      "maxLength": 200
+    },
+    {
+      "key": "summary",
+      "name": "خلاصه",
+      "type": "Textarea",
+      "help": "نمایش در فهرست‌ها",
+      "maxLength": 500
+    },
+    {
+      "key": "body",
+      "name": "Body",
+      "type": "Rich Text",
+      "required": true
+    },
+    {
+      "key": "rating",
+      "name": "Rating",
+      "type": "Number",
+      "min": 0,
+      "max": 5
+    },
+    {
+      "key": "price",
+      "name": "Price",
+      "type": "Decimal",
+      "precision": 2
+    },
+    {
+      "key": "featured",
+      "name": "Featured",
+      "type": "Boolean"
+    },
+    {
+      "key": "publish_date",
+      "name": "Publish date",
+      "type": "Date"
+    },
+    {
+      "key": "reviewed_at",
+      "name": "Reviewed at",
+      "type": "DateTime"
+    },
+    {
+      "key": "contact_email",
+      "name": "Contact email",
+      "type": "Email"
+    },
+    {
+      "key": "canonical_url",
+      "name": "Canonical URL",
+      "type": "URL",
+      "maxLength": 2048
+    },
+    {
+      "key": "accent",
+      "name": "Accent",
+      "type": "Color"
+    },
+    {
+      "key": "category",
+      "name": "Category",
+      "type": "Select",
+      "required": true,
+      "options": ["News", "Guides", "Reviews"]
+    },
+    {
+      "key": "tags",
+      "name": "Tags",
+      "type": "Multi-select",
+      "localized": true,
+      "options": ["Design", "Engineering", "Product"]
+    },
+    {
+      "key": "channel",
+      "name": "Channel",
+      "type": "Radio",
+      "options": ["Web", "Print"]
+    },
+    {
+      "key": "consent",
+      "name": "Consent",
+      "type": "Checkbox",
+      "options": ["Newsletter", "Analytics"]
+    },
+    {
+      "key": "cover",
+      "name": "Cover",
+      "type": "Media",
+      "mediaTypes": ["Image"]
+    },
+    {
+      "key": "gallery",
+      "name": "Gallery",
+      "type": "Multiple Media",
+      "multiple": true,
+      "mediaTypes": ["Image", "Video"]
+    },
+    {
+      "key": "author",
+      "name": "Author",
+      "type": "Relation",
+      "target": "authors",
+      "cardinality": "one"
+    },
+    {
+      "key": "related",
+      "name": "Related articles",
+      "type": "Relation",
+      "target": "authors",
+      "cardinality": "many"
+    },
+    {
+      "key": "metadata",
+      "name": "Metadata",
+      "type": "JSON"
+    },
+    {
+      "key": "slug",
+      "name": "Slug",
+      "type": "UID",
+      "required": true,
+      "maxLength": 120
+    },
+    {
+      "key": "seo",
+      "name": "SEO",
+      "type": "Component",
+      "component": "seo",
+      "publicRead": false
+    },
+    {
+      "key": "blocks",
+      "name": "Blocks",
+      "type": "Dynamic Zone",
+      "components": ["hero", "cta"]
+    }
+  ]
+}

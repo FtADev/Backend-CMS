@@ -62,10 +62,16 @@ class AdminEndpointAuthorizationIT extends AbstractIntegrationTest {
 
         assertThat(checked)
                 .as("admin handlers discovered by reflection")
-                .isGreaterThanOrEqualTo(10);
+                .isGreaterThanOrEqualTo(20);
         assertThat(missing)
                 .as("admin handlers without @PreAuthorize")
                 .isEmpty();
+        assertThat(controllers.values().stream()
+                .map(bean -> AopUtils.getTargetClass(bean).getSimpleName())
+                .toList())
+                .as("reflection covers health, identity and content-model controllers")
+                .contains("HealthController", "RoleController", "UserAdminController",
+                        "ContentTypeController", "ComponentController");
     }
 
     private static List<String> requestPaths(java.lang.reflect.AnnotatedElement element) {
