@@ -33,15 +33,16 @@ import java.util.UUID;
 
 /**
  * Content-type/schema administration: CRUD, field replacement, schema version snapshots
- * and the deletion guards. Every mutating method takes a pessimistic row lock so two
- * concurrent schema writes cannot interleave version numbers.
+ * and the deletion guards. Every mutating method first takes the schema-graph advisory
+ * lock, then a pessimistic row lock, so concurrent schema writes cannot interleave
+ * version numbers, validate stale component graphs or race a deletion guard.
  *
  * <p>Versioning policy: the initial create writes version 1. A change is structural when
  * it alters the field list, a field's configuration (type, flags, validation bounds,
  * options, relation/component targets, media types, publicRead), the field order, the api
  * id or the title field. Structural changes bump {@code version} and append a snapshot.
- * Label-only edits (schema name, description, icon, a field's display name or help) never
- * bump the version.
+ * Label-only and metadata-only edits (schema name, description, icon, legacy metadata,
+ * a field's display name, help or legacy metadata) never bump the version.
  */
 @Service
 public class ContentTypeService {
@@ -52,6 +53,7 @@ public class ContentTypeService {
     private final SchemaValidator validator;
     private final FieldMapper fieldMapper;
     private final EntryUsagePort entryUsage;
+    private final SchemaGraphLock graphLock;
     private final ObjectMapper objectMapper;
 
     public ContentTypeService(ContentTypeRepository contentTypes,
@@ -60,6 +62,7 @@ public class ContentTypeService {
                               SchemaValidator validator,
                               FieldMapper fieldMapper,
                               EntryUsagePort entryUsage,
+                              SchemaGraphLock graphLock,
                               ObjectMapper objectMapper) {
         this.contentTypes = contentTypes;
         this.versions = versions;
@@ -67,14 +70,16 @@ public class ContentTypeService {
         this.validator = validator;
         this.fieldMapper = fieldMapper;
         this.entryUsage = entryUsage;
+        this.graphLock = graphLock;
         this.objectMapper = objectMapper;
     }
 
     @Transactional
     public ContentTypeResponse create(ContentTypeKind kind, CreateContentTypeRequest request, CurrentUser actor) {
+        graphLock.acquire();
         String uid = request.uid().trim();
         String apiId = request.apiId().trim();
-        validator.validateDefinition(uid, apiId);
+        validator.validateDefinition(uid, apiId, request.legacy());
         if (contentTypes.existsByUid(uid)) {
             throw new ApiException(ErrorCode.DUPLICATE_KEY, "Content type uid '" + uid + "' is already in use.");
         }
@@ -87,7 +92,8 @@ public class ContentTypeService {
         validator.validateFields(kind, uid, titleField, fields);
 
         ContentType type = new ContentType(UUID.randomUUID(), uid, apiId, request.name().trim(), kind,
-                trimToNull(request.icon()), trimToNull(request.description()), titleField);
+                trimToNull(request.icon()), trimToNull(request.description()), titleField,
+                request.legacy());
         mergeFields(type, fields);
         contentTypes.saveAndFlush(type);
         snapshot(type, actor);
@@ -114,9 +120,10 @@ public class ContentTypeService {
                                       UpdateContentTypeRequest request,
                                       Set<ContentTypeKind> kinds,
                                       CurrentUser actor) {
+        graphLock.acquire();
         ContentType type = requireForUpdate(uid, kinds);
         String apiId = request.apiId() == null ? type.getApiId() : request.apiId().trim();
-        validator.validateDefinition(type.getUid(), apiId);
+        validator.validateDefinition(type.getUid(), apiId, request.legacy());
         if (!apiId.equals(type.getApiId()) && contentTypes.existsByApiIdAndIdNot(apiId, type.getId())) {
             throw new ApiException(ErrorCode.DUPLICATE_KEY, "Content type apiId '" + apiId + "' is already in use.");
         }
@@ -133,6 +140,7 @@ public class ContentTypeService {
         type.describe(request.name().trim(), trimToNull(request.description()), trimToNull(request.icon()));
         type.changeApiId(apiId);
         type.changeTitleField(titleField);
+        type.changeLegacy(request.legacy());
         if (structural) {
             type.bumpVersion();
         }
@@ -148,6 +156,7 @@ public class ContentTypeService {
                                              List<FieldRequest> fields,
                                              Set<ContentTypeKind> kinds,
                                              CurrentUser actor) {
+        graphLock.acquire();
         ContentType type = requireForUpdate(uid, kinds);
         validator.validateFields(type.getKind(), type.getUid(), type.getTitleField(), fields);
         return persistFieldChange(type, fields, actor);
@@ -158,6 +167,7 @@ public class ContentTypeService {
                                         FieldRequest field,
                                         Set<ContentTypeKind> kinds,
                                         CurrentUser actor) {
+        graphLock.acquire();
         ContentType type = requireForUpdate(uid, kinds);
         List<FieldRequest> next = currentRequests(type);
         next.add(field);
@@ -175,6 +185,7 @@ public class ContentTypeService {
             throw new ApiException(ErrorCode.FIELD_KEY_IMMUTABLE,
                     "Field key '" + key + "' cannot be changed; rename the label instead.");
         }
+        graphLock.acquire();
         ContentType type = requireForUpdate(uid, kinds);
         List<FieldRequest> next = currentRequests(type);
         int index = indexOf(next, key);
@@ -191,6 +202,7 @@ public class ContentTypeService {
                                            String key,
                                            Set<ContentTypeKind> kinds,
                                            CurrentUser actor) {
+        graphLock.acquire();
         ContentType type = requireForUpdate(uid, kinds);
         List<FieldRequest> next = currentRequests(type);
         int index = indexOf(next, key);
@@ -212,6 +224,7 @@ public class ContentTypeService {
 
     @Transactional
     public void delete(String uid, Set<ContentTypeKind> kinds) {
+        graphLock.acquire();
         ContentType type = requireForUpdate(uid, kinds);
         if (type.getKind() == ContentTypeKind.COMPONENT) {
             if (usage.isComponentReferenced(uid)) {
@@ -272,7 +285,8 @@ public class ContentTypeService {
                 type.getTitleField(),
                 type.getFields().stream().map(fieldMapper::toResponse).toList(),
                 type.getCreatedAt(),
-                type.getUpdatedAt());
+                type.getUpdatedAt(),
+                type.getLegacy() == null ? null : new LinkedHashMap<>(type.getLegacy()));
     }
 
     private ContentTypeResponse persistFieldChange(ContentType type, List<FieldRequest> fields, CurrentUser actor) {

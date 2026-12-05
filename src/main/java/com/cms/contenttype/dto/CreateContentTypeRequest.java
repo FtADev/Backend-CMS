@@ -5,6 +5,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 import java.util.List;
+import java.util.Map;
 
 /** Create a content type or single type. Components use the component endpoint. */
 public record CreateContentTypeRequest(
@@ -15,5 +16,6 @@ public record CreateContentTypeRequest(
         @Size(max = 40) String icon,
         @Size(max = 5000) String description,
         @Size(max = 64) String titleField,
+        Map<String, String> legacy,
         @Valid List<FieldRequest> fields) {
 }

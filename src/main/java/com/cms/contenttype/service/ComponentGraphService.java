@@ -15,6 +15,10 @@ import java.util.Set;
 /**
  * Guards the component reference graph: no cycles (direct, indirect or self), and no
  * chain deeper than {@value #MAX_NESTING_DEPTH} components.
+ *
+ * <p>The whole resulting graph is checked, not only the written node's descendants, so an
+ * edge that deepens an ancestor chain is rejected too. Callers serialise graph mutations
+ * with {@link SchemaGraphLock}, otherwise two writers could validate stale graphs.
  */
 @Service
 public class ComponentGraphService {
@@ -37,9 +41,18 @@ public class ComponentGraphService {
         Map<String, Set<String>> graph = new HashMap<>(usage.componentEdges());
         graph.put(uid, new LinkedHashSet<>(outgoing));
 
-        detectCycle(uid, graph, new HashSet<>(), new HashSet<>());
-        int depth = depth(uid, graph, new HashMap<>());
-        if (depth > MAX_NESTING_DEPTH) {
+        Set<String> visiting = new HashSet<>();
+        Set<String> visited = new HashSet<>();
+        for (String node : graph.keySet()) {
+            detectCycle(node, graph, visiting, visited);
+        }
+
+        Map<String, Integer> memo = new HashMap<>();
+        int deepest = 1;
+        for (String node : graph.keySet()) {
+            deepest = Math.max(deepest, depth(node, graph, memo));
+        }
+        if (deepest > MAX_NESTING_DEPTH) {
             throw new ApiException(ErrorCode.COMPONENT_DEPTH_EXCEEDED,
                     "Component nesting exceeds the maximum depth of " + MAX_NESTING_DEPTH + ".");
         }

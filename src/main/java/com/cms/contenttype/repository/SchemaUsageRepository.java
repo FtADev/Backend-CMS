@@ -18,7 +18,11 @@ import java.util.Set;
 public class SchemaUsageRepository {
 
     private static final String USAGE_SQL = """
-            select ct.uid, ct.name, ct.kind, f.key, f.name,
+            select ct.uid,
+                   ct.name as content_type_name,
+                   ct.kind,
+                   f.key,
+                   f.name as field_name,
                    case when f.component_uid = ? then 'component' else 'dynamic-zone' end as mode
               from content_type_fields f
               join content_types ct on ct.id = f.content_type_id
@@ -44,10 +48,10 @@ public class SchemaUsageRepository {
     public List<UsageRow> findComponentUsages(String uid) {
         return jdbcTemplate.query(USAGE_SQL, (rs, rowNum) -> new UsageRow(
                 rs.getString("uid"),
-                rs.getString("name"),
+                rs.getString("content_type_name"),
                 rs.getString("kind"),
                 rs.getString("key"),
-                rs.getString("name"),
+                rs.getString("field_name"),
                 rs.getString("mode")), uid, uid, uid);
     }
 

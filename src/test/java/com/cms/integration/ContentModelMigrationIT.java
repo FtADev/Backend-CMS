@@ -79,6 +79,17 @@ class ContentModelMigrationIT extends AbstractIntegrationTest {
                             + ".flyway_schema_history where success and version is not null order by installed_rank",
                     String.class);
             assertThat(applied).containsExactly("1", "2", "4");
+
+            var alreadyCurrent = Flyway.configure()
+                    .dataSource(Objects.requireNonNull(jdbcTemplate.getDataSource()))
+                    .schemas(schema)
+                    .defaultSchema(schema)
+                    .locations("classpath:db/migration")
+                    .load()
+                    .migrate();
+            assertThat(alreadyCurrent.migrationsExecuted)
+                    .as("an already-V4 database is a no-op")
+                    .isZero();
         } finally {
             jdbcTemplate.execute("drop schema if exists " + schema + " cascade");
         }

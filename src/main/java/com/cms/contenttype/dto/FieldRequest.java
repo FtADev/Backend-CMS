@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 /**
  * One field definition as accepted by the API. Mirrors the frontend `FieldDef`; every
@@ -29,5 +30,6 @@ public record FieldRequest(
         @Size(max = 64) String component,
         List<@NotBlank @Size(max = 64) String> components,
         List<@NotBlank @Size(max = 16) String> mediaTypes,
-        Boolean publicRead) {
+        Boolean publicRead,
+        Map<String, String> legacy) {
 }

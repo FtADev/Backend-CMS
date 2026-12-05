@@ -12,7 +12,9 @@ import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -89,6 +91,11 @@ public class ContentTypeField {
 
     @Column(name = "public_read", nullable = false)
     private boolean publicRead = true;
+
+    /** Preserved frontend `FieldDef.legacy` metadata; never interpreted by the backend. */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private Map<String, String> legacy;
 
     @Column(nullable = false)
     private int position;
@@ -189,6 +196,10 @@ public class ContentTypeField {
         return publicRead;
     }
 
+    public Map<String, String> getLegacy() {
+        return legacy;
+    }
+
     public int getPosition() {
         return position;
     }
@@ -218,7 +229,8 @@ public class ContentTypeField {
                           String componentUid,
                           List<String> componentUids,
                           List<String> mediaTypes,
-                          boolean publicRead) {
+                          boolean publicRead,
+                          Map<String, String> legacy) {
         this.name = name;
         this.type = type;
         this.required = required;
@@ -237,5 +249,6 @@ public class ContentTypeField {
         this.componentUids = componentUids == null ? null : new ArrayList<>(componentUids);
         this.mediaTypes = mediaTypes == null ? null : new ArrayList<>(mediaTypes);
         this.publicRead = publicRead;
+        this.legacy = legacy == null ? null : new LinkedHashMap<>(legacy);
     }
 }

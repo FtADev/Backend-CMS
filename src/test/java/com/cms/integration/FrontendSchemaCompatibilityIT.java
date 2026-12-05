@@ -52,6 +52,9 @@ class FrontendSchemaCompatibilityIT extends AbstractSchemaIT {
         request.put("icon", fixture.path("icon").asText());
         request.put("description", fixture.path("description").asText());
         request.put("titleField", fixture.path("titleField").asText());
+        request.put("legacy", objectMapper.convertValue(fixture.path("legacy"),
+                new TypeReference<Map<String, String>>() {
+                }));
 
         mockMvc.perform(authedWrite(post("/api/v1/admin/content-types"), admin, request))
                 .andExpect(status().isCreated());
@@ -71,6 +74,12 @@ class FrontendSchemaCompatibilityIT extends AbstractSchemaIT {
         assertThat(data.path("description").asText()).isEqualTo(fixture.path("description").asText());
         assertThat(data.path("titleField").asText()).isEqualTo(fixture.path("titleField").asText());
         assertThat(data.path("version").asInt()).isEqualTo(1);
+        assertThat(data.path("legacy").path("migratedFrom").asText()).isEqualTo("workspace-v3");
+        assertThat(data.path("legacy").path("importedAt").asText()).isEqualTo("2026-01-15T10:00:00Z");
+        assertThat(data.path("fields").get(0).path("legacy").path("importedAs").asText())
+                .isEqualTo("title");
+        assertThat(data.path("fields").get(0).path("legacy").path("originalType").asText())
+                .isEqualTo("string");
         assertThat(data.path("createdAt").asText()).isNotBlank();
         assertThat(data.path("updatedAt").asText()).isNotBlank();
 
@@ -99,8 +108,13 @@ class FrontendSchemaCompatibilityIT extends AbstractSchemaIT {
         assertThat(parsed.id()).isEqualTo("articles");
         assertThat(parsed.kind()).isEqualTo("Collection Type");
         assertThat(parsed.fields()).hasSameSizeAs(expectedFields);
+        assertThat(parsed.legacy()).containsEntry("migratedFrom", "workspace-v3")
+                .containsEntry("sourceSystem", "cms-v2");
         assertThat(parsed.fields().get(0).key()).isEqualTo("title");
         assertThat(parsed.fields().get(0).minLength()).isEqualTo(3);
+        assertThat(parsed.fields().get(0).legacy())
+                .containsEntry("importedAs", "title")
+                .containsEntry("originalType", "string");
         assertThat(parsed.fields().get(17).cardinality()).isEqualTo("one");
         assertThat(parsed.fields().get(17).target()).isEqualTo("authors");
         assertThat(parsed.fields().get(21).component()).isEqualTo("seo");

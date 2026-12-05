@@ -16,6 +16,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -43,7 +44,7 @@ public class SchemaValidator {
         this.componentGraph = componentGraph;
     }
 
-    public void validateDefinition(String uid, String apiId) {
+    public void validateDefinition(String uid, String apiId, Map<String, String> legacy) {
         if (uid == null || !ID_PATTERN.matcher(uid).matches()) {
             throw invalid("uid", "uid must be 2-64 characters of lowercase letters, digits and hyphens.");
         }
@@ -53,6 +54,7 @@ public class SchemaValidator {
         if (RESERVED_API_IDS.contains(apiId.toLowerCase(Locale.ROOT))) {
             throw invalid("apiId", "apiId '" + apiId + "' is reserved.");
         }
+        validateLegacy(legacy, "legacy");
     }
 
     @Transactional(readOnly = true)
@@ -228,6 +230,8 @@ public class SchemaValidator {
             throw invalid(path + ".components", "Dynamic Zone fields require at least one component.");
         }
 
+        validateLegacy(field.legacy(), path + ".legacy");
+
         if (field.mediaTypes() != null) {
             if (!FieldCatalog.MEDIA_TYPES.contains(type)) {
                 throw invalid(path + ".mediaTypes", "mediaTypes is only supported for Media fields.");
@@ -237,6 +241,23 @@ public class SchemaValidator {
             }
             if (!FieldCatalog.MEDIA_KINDS.containsAll(field.mediaTypes())) {
                 throw invalid(path + ".mediaTypes", "mediaTypes must be Image, Document, Video or Audio.");
+            }
+        }
+    }
+
+    private void validateLegacy(Map<String, String> legacy, String path) {
+        if (legacy == null) {
+            return;
+        }
+        if (legacy.size() > 50) {
+            throw invalid(path, "legacy supports at most 50 entries.");
+        }
+        for (Map.Entry<String, String> entry : legacy.entrySet()) {
+            if (entry.getKey() == null || entry.getKey().isBlank() || entry.getKey().length() > 64) {
+                throw invalid(path, "legacy keys must be 1-64 non-blank characters.");
+            }
+            if (entry.getValue() == null || entry.getValue().length() > 2000) {
+                throw invalid(path, "legacy values must be strings of at most 2000 characters.");
             }
         }
     }

@@ -6,7 +6,9 @@ import com.cms.contenttype.dto.FieldResponse;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Maps between the persisted field entity, the request and the response document. */
 @Component
@@ -32,7 +34,8 @@ public class FieldMapper {
                 field.getComponentUid(),
                 copy(field.getComponentUids()),
                 copy(field.getMediaTypes()),
-                field.isPublicRead());
+                field.isPublicRead(),
+                copy(field.getLegacy()));
     }
 
     /** Build the response shape straight from a request, used for structural diffing. */
@@ -56,7 +59,8 @@ public class FieldMapper {
                 request.component(),
                 copy(request.components()),
                 copy(request.mediaTypes()),
-                request.publicRead() == null || request.publicRead());
+                request.publicRead() == null || request.publicRead(),
+                copy(request.legacy()));
     }
 
     public FieldRequest toRequest(ContentTypeField field) {
@@ -79,7 +83,8 @@ public class FieldMapper {
                 field.getComponentUid(),
                 copy(field.getComponentUids()),
                 copy(field.getMediaTypes()),
-                field.isPublicRead());
+                field.isPublicRead(),
+                copy(field.getLegacy()));
     }
 
     public void apply(ContentTypeField field, FieldRequest request) {
@@ -102,20 +107,28 @@ public class FieldMapper {
                 blankToNull(request.component()),
                 copy(request.components()),
                 copy(request.mediaTypes()),
-                request.publicRead() == null || request.publicRead());
+                request.publicRead() == null || request.publicRead(),
+                copy(request.legacy()));
     }
 
-    /** All response properties that matter for versioning, without labels. */
+    /**
+     * All response properties that matter for versioning. Labels, help and legacy metadata
+     * are excluded: they never change the schema's structural identity.
+     */
     public FieldResponse structuralView(FieldResponse field) {
         return new FieldResponse(
                 field.key(), null, field.type(), field.required(), field.localized(), null,
                 field.options(), field.target(), field.cardinality(), field.min(), field.max(),
                 field.minLength(), field.maxLength(), field.precision(), field.multiple(),
-                field.component(), field.components(), field.mediaTypes(), field.publicRead());
+                field.component(), field.components(), field.mediaTypes(), field.publicRead(), null);
     }
 
     private static List<String> copy(List<String> values) {
         return values == null ? null : new ArrayList<>(values);
+    }
+
+    private static Map<String, String> copy(Map<String, String> values) {
+        return values == null ? null : new LinkedHashMap<>(values);
     }
 
     private static String blankToNull(String value) {

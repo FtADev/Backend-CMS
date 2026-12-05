@@ -2,6 +2,7 @@ package com.cms.contenttype.dto;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 /** One field definition as returned by the API; mirrors the frontend `FieldDef`. */
 public record FieldResponse(
@@ -23,5 +24,6 @@ public record FieldResponse(
         String component,
         List<String> components,
         List<String> mediaTypes,
-        boolean publicRead) {
+        boolean publicRead,
+        Map<String, String> legacy) {
 }

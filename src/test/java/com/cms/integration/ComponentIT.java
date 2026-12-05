@@ -126,6 +126,10 @@ class ComponentIT extends AbstractSchemaIT {
                 .andExpect(jsonPath("$.data.usages", org.hamcrest.Matchers.hasSize(2)))
                 .andExpect(jsonPath("$.data.usages[*].contentType", org.hamcrest.Matchers.everyItem(
                         org.hamcrest.Matchers.is(uid))))
+                .andExpect(jsonPath("$.data.usages[*].contentTypeName", org.hamcrest.Matchers.everyItem(
+                        org.hamcrest.Matchers.is("Usage"))))
+                .andExpect(jsonPath("$.data.usages[0].fieldName").value("SEO"))
+                .andExpect(jsonPath("$.data.usages[1].fieldName").value("Blocks"))
                 .andExpect(jsonPath("$.data.usages[*].mode", org.hamcrest.Matchers.containsInAnyOrder(
                         "component", "dynamic-zone")));
     }

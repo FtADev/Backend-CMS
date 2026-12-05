@@ -291,4 +291,44 @@ class ContentTypeCrudIT extends AbstractSchemaIT {
                                 List.of(field("title", "Title", "Text")))))
                 .andExpect(status().isForbidden());
     }
+
+    @Test
+    void preservesSchemaAndFieldLegacyMetadataWithoutBumpingTheVersion() throws Exception {
+        Session admin = superAdmin();
+        String uid = "legacy-" + suffix();
+        Map<String, Object> request = schema(uid, "Legacy", "Collection Type", List.of(
+                field("title", "Title", "Text", Map.of(
+                        "legacy", Map.of("importedAs", "title", "sourceSystem", "cms-v2")))));
+        request.put("legacy", Map.of("migratedFrom", "workspace-v2", "importedAt", "2026-01-15"));
+
+        mockMvc.perform(authedWrite(post("/api/v1/admin/content-types"), admin, request))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.legacy.migratedFrom").value("workspace-v2"))
+                .andExpect(jsonPath("$.data.fields[0].legacy.importedAs").value("title"));
+        trackSchema(uid);
+
+        Map<String, Object> update = new LinkedHashMap<>();
+        update.put("name", "Legacy");
+        update.put("legacy", Map.of("migratedFrom", "workspace-v3", "importedAt", "2026-02-01"));
+        update.put("fields", List.of(field("title", "Title", "Text", Map.of(
+                "legacy", Map.of("importedAs", "title", "sourceSystem", "cms-v3")))));
+
+        mockMvc.perform(authedWrite(put("/api/v1/admin/content-types/" + uid), admin, update))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(1))
+                .andExpect(jsonPath("$.data.legacy.migratedFrom").value("workspace-v3"))
+                .andExpect(jsonPath("$.data.fields[0].legacy.sourceSystem").value("cms-v3"));
+
+        mockMvc.perform(authed(get("/api/v1/admin/content-types/" + uid), admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value(1))
+                .andExpect(jsonPath("$.data.legacy.importedAt").value("2026-02-01"))
+                .andExpect(jsonPath("$.data.fields[0].legacy.importedAs").value("title"));
+
+        // The creation snapshot keeps the legacy values as they were at version 1 creation.
+        mockMvc.perform(authed(get("/api/v1/admin/content-types/" + uid + "/versions/1"), admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.snapshot.legacy.migratedFrom").value("workspace-v2"))
+                .andExpect(jsonPath("$.data.snapshot.fields[0].legacy.sourceSystem").value("cms-v2"));
+    }
 }

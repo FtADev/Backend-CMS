@@ -10,11 +10,15 @@ import jakarta.persistence.OneToMany;
 import jakarta.persistence.OrderBy;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.UpdateTimestamp;
+import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** A content type, single type or component. `uid` is the frontend `Schema.id`. */
@@ -56,6 +60,11 @@ public class ContentType {
     @Column(nullable = false)
     private boolean active = true;
 
+    /** Preserved frontend `Schema.legacy` metadata; never interpreted by the backend. */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private Map<String, String> legacy;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -72,7 +81,7 @@ public class ContentType {
     }
 
     public ContentType(UUID id, String uid, String apiId, String name, ContentTypeKind kind,
-                       String icon, String description, String titleField) {
+                       String icon, String description, String titleField, Map<String, String> legacy) {
         this.id = id;
         this.uid = uid;
         this.apiId = apiId;
@@ -81,6 +90,7 @@ public class ContentType {
         this.icon = icon;
         this.description = description;
         this.titleField = titleField;
+        this.legacy = copy(legacy);
         this.version = 1;
         this.publicApiEnabled = true;
         this.active = true;
@@ -156,6 +166,14 @@ public class ContentType {
         this.titleField = titleField;
     }
 
+    public Map<String, String> getLegacy() {
+        return legacy;
+    }
+
+    public void changeLegacy(Map<String, String> legacy) {
+        this.legacy = copy(legacy);
+    }
+
     public void bumpVersion() {
         this.version = this.version + 1;
     }
@@ -167,6 +185,10 @@ public class ContentType {
 
     public void removeField(ContentTypeField field) {
         this.fields.remove(field);
+    }
+
+    private static Map<String, String> copy(Map<String, String> value) {
+        return value == null ? null : new LinkedHashMap<>(value);
     }
 
 }

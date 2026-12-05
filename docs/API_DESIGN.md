@@ -161,11 +161,16 @@ POST /api/v1/admin/content-types
 `ContentTypeResponse` mirrors the frontend `Schema` one-to-one:
 `{id, name, api, kind, icon, description, version, titleField, fields[{key,name,type,
 required,localized,help,options,target,cardinality,min,max,minLength,maxLength,
-precision,multiple,component,components,mediaTypes,publicRead}], createdAt, updatedAt}`.
+precision,multiple,component,components,mediaTypes,publicRead,legacy}], createdAt,
+updatedAt, legacy}`.
 `id` = `uid`, `api` = `apiId`, `kind` = `"Collection Type" | "Single Type" | "Component"`
 (matching the frontend's string values, not the DB enum). `createdAt`/`updatedAt` are
 ISO-8601 instants. `publicRead` is an additive, optional property on fields (the public
 delivery allowlist); it does not conflict with `FieldDef` and defaults to `true`.
+`legacy` is the frontend's `Record<string, string>` on both `Schema` and `FieldDef`: it is
+stored verbatim in the V4 JSONB columns, returned unchanged, included in every snapshot,
+and never interpreted by the backend. It is metadata, not structure: changing it does
+not bump the schema version and it is never silently dropped.
 
 **Field configuration.** The 22 types are exactly the frontend `FIELD_TYPES`. `key` is
 the immutable machine key (`^[a-z][a-z0-9_]{0,63}$`) that `Entry.data` is keyed by;
@@ -190,15 +195,20 @@ preserved verbatim.
 `version` and appends an immutable snapshot in `content_type_versions` in the same
 transaction. Structural means: adding, removing or reordering fields; changing a field's
 type, flags, options, bounds, relation/component targets, media types or `publicRead`;
-changing the api id or the title field. Label-only edits (schema `name`, `description`,
-`icon`, a field's `name` or `help`) do **not** bump the version. Once entries exist,
+changing the api id or the title field. Label-only and metadata-only edits (schema
+`name`, `description`, `icon`, `legacy`; a field's `name`, `help` or `legacy`) do **not**
+bump the version. Once entries exist,
 field types cannot change, fields cannot be removed, and the schema cannot be deleted
 (`409 FIELD_TYPE_IMMUTABLE` / `FIELD_REMOVAL_FORBIDDEN` / `CONFLICT`); adding fields is
 allowed. The entries module (Phase 5) supplies the entry check through `EntryUsagePort`.
 
-**Concurrency.** Every schema mutation takes a row lock on the content type, so
-concurrent updates cannot interleave version numbers; a failed snapshot insert rolls the
-whole change back.
+**Concurrency.** Every schema mutation first takes the same PostgreSQL transaction-level
+advisory lock (`pg_advisory_xact_lock`, released on commit/rollback) and then a
+pessimistic row lock on the content type. The advisory lock serialises all component
+graph writers, so a write always validates the graph it will commit — two transactions
+cannot jointly introduce a cycle or exceed depth 5. It also serialises the relation-
+target and component deletion guards against reference creation, so a committed schema
+never points at a deleted target. A failed snapshot insert rolls the whole change back.
 
 ### Components — `/api/v1/admin/components`
 

@@ -134,6 +134,7 @@ Indexes: `uq_refresh_tokens_hash (token_hash)`, `idx_refresh_tokens_family (fami
 | `title_field` | varchar(64) | frontend `Schema.titleField` |
 | `public_api_enabled` | boolean not null default true | collection/single only |
 | `active` | boolean not null default true | inactive types keep entries but are hidden from editors |
+| `legacy` | jsonb | frontend `Schema.legacy`, preserved verbatim |
 | `created_at`/`updated_at` | timestamptz | |
 
 **`content_type_fields`**
@@ -160,13 +161,20 @@ usage query and deletion guard; `idx_content_type_fields_target (target_uid)` se
 relation-target delete guard.
 
 **`content_type_versions`** — `id`, `content_type_id` FK, `version int`,
-`snapshot jsonb not null` (the full schema document as returned by the API),
-`created_by` (nullable, `on delete set null`), `created_at`. Unique
+`snapshot jsonb not null` (the full schema document as returned by the API, including
+`legacy`), `created_by` (nullable, `on delete set null`), `created_at`. Unique
 `(content_type_id, version)`, index `(content_type_id, version desc)`, cascade on content
 type deletion. Append-only: a new structural version never overwrites an older snapshot.
 Version policy: create writes version 1; field/order/api-id/title-field changes bump the
 version and append a snapshot; label-only edits do not. The live row and its snapshot are
 written in one transaction, so a failed snapshot insert rolls the schema change back.
+
+Schema graph writes (component create/update, content-type field changes that add, move or
+remove `component`/`component_uids` references, and the relation/component deletion
+guards) are serialised with a PostgreSQL transaction-level advisory lock. The lock is not
+schema state: it is acquired with `pg_advisory_xact_lock` before the row lock and released
+by commit or rollback, which keeps validation and deletion guards consistent without an
+extra table or column.
 
 **`entries`**
 

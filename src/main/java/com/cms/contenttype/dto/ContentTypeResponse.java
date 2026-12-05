@@ -2,11 +2,13 @@ package com.cms.contenttype.dto;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The frontend `Schema` document, one-to-one: `id` is the schema uid, `api` is the api
  * id and `kind` is the frontend string (`Collection Type`, `Single Type`, `Component`).
- * The only additive property is `publicRead` on fields (public delivery allowlist).
+ * `legacy` is preserved verbatim; `publicRead` is the documented additive backend
+ * property on fields (public delivery allowlist).
  */
 public record ContentTypeResponse(
         String id,
@@ -19,5 +21,6 @@ public record ContentTypeResponse(
         String titleField,
         List<FieldResponse> fields,
         Instant createdAt,
-        Instant updatedAt) {
+        Instant updatedAt,
+        Map<String, String> legacy) {
 }

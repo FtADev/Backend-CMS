@@ -584,3 +584,20 @@ not load snapshots — no N+1 in the new list/usage paths.
 5. **Activity logging** for schema changes remains Phase 8.
 6. **Components are created bottom-up.** A component reference must already exist; the
    cycle/depth validator never persists a partial graph.
+
+### 12.2 Phase 4 review fixes (2026-12-05)
+
+Focused follow-up to `6f2f723`, no new module or Phase 5 work.
+
+| Fix | Result |
+| --- | --- |
+| Component usage labels | `SchemaUsageRepository` now selects `ct.name as content_type_name` and `f.name as field_name`; the mapper reads each alias. `ComponentIT` asserts `fieldName` is `SEO`/`Blocks` while `contentTypeName` is `Usage`, for both `component` and `dynamic-zone` usages |
+| Frontend `legacy` metadata | `Schema.legacy` and `FieldDef.legacy` are accepted on create/update, stored in the existing V4 JSONB columns, returned on read, and included in version snapshots. Validated as opaque `Record<string,string>` (≤ 50 entries, key ≤ 64, value ≤ 2000) and treated as non-structural metadata |
+| Compatibility fixture | `frontend-schema.json` now carries schema-level `legacy` (`migratedFrom`, `sourceSystem`, `importedAt`) and field-level `legacy` (`importedAs`, `originalType`); `FrontendSchemaCompatibilityIT` asserts both through create → read → typed deserialization → reserialization |
+| Graph serialization | Every schema-graph write takes `pg_advisory_xact_lock` before the content-type row lock. The whole resulting graph is validated (cycles and max depth 5, including ancestors deepened by the new edge), so concurrent writers cannot commit a cycle or an over-deep chain |
+| Deletion-guard races | Relation-target and component deletion guards run under the same advisory lock as reference creation; a create and a delete cannot interleave into a dangling reference |
+| Concurrency tests | `SchemaConcurrencyIT` (4 tests) races cross-references, depth-increasing edges, relation-create vs target-delete, and component-reference-create vs component-delete; each asserts exactly one commit and a consistent database |
+
+`./mvnw -B verify` → **BUILD SUCCESS**, 165 tests (29 unit + 136 Testcontainers
+integration), 0 failures, 0 errors, 0 skipped. The dev database remains on V4 with its
+identity and content-model data intact (no schema change in this fix).

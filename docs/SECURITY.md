@@ -663,9 +663,19 @@ Decisions taken while implementing this specification; nothing here weakens a co
    cannot be removed and the schema cannot be deleted (`409 FIELD_TYPE_IMMUTABLE`,
    `FIELD_REMOVAL_FORBIDDEN`, `CONFLICT`). Adding fields stays allowed. Phase 5 replaces
    the Phase 4 no-entries adapter with a real query; the guard and its tests do not change.
-5. **Version integrity.** A schema mutation locks the content-type row, bumps `version`
-   when structural and inserts the snapshot in the same transaction. A failed snapshot
-   insert rolls the live change back, so the schema and its history cannot diverge.
+5. **Version integrity.** A schema mutation takes the schema-graph advisory transaction
+   lock, then the content-type row lock, bumps `version` when structural and inserts the
+   snapshot in the same transaction. A failed snapshot insert rolls the live change back,
+   so the schema and its history cannot diverge.
 6. **Deletion guards.** A component referenced by any field cannot be deleted; a content
    type that is a relation target cannot be deleted; entries (Phase 5) block content-type
    deletion. Guards run inside the write transaction, not only in the UI.
+7. **Graph serialization.** Every write that can change component-reference edges takes
+   one PostgreSQL advisory transaction lock before the row lock; the whole resulting graph
+   is then checked for cycles and for a maximum depth of 5, including ancestors whose
+   depth the new edge increases. Reference creation and target/component deletion share
+   the same lock, so they cannot interleave into a dangling reference. Lock order is
+   identical for all writers (advisory, then row), so there is no deadlock cycle.
+8. **Legacy metadata is opaque.** `legacy` string maps are stored and returned verbatim
+   (bounded to 50 entries per schema/field, keys ≤ 64 and values ≤ 2000 characters) and
+   are never evaluated, used for authorization, or concatenated into SQL.
