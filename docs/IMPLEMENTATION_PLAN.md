@@ -459,3 +459,68 @@ Three findings from the Phase 2 security review were fixed before approval:
 
 `./mvnw -B verify` after these changes: **BUILD SUCCESS**, 84 tests (29 unit + 55
 integration).
+
+---
+
+## 10. Phase 3 report (2026-12-04)
+
+**Status: complete — awaiting review.** `./mvnw -B verify` → **BUILD SUCCESS**, 119 tests
+(29 unit + 90 Testcontainers integration), 0 failures, 0 skipped.
+
+| Deliverable | Result |
+| --- | --- |
+| Permission catalog read API | Done — `GET /api/v1/admin/permissions` (`roles:read`) returns 13 modules × 7 actions (91 keys) read from the seeded table with frontend labels |
+| Role CRUD | Done — list/detail/create/replace/delete at `/api/v1/admin/roles`; `id` = role code; optional code slugified from the name; codes immutable |
+| Permission replacement | Done — `PUT /roles/{code}` replaces the whole grant set in one transaction (`delete` + batch `insert`) |
+| Role-in-use deletion guard | Done — `409 ROLE_IN_USE` when assigned, `409 CONFLICT` for system roles, backed by `ON DELETE RESTRICT` |
+| User CRUD | Done — paged list with `search`/`roleId`/`active`, detail, create (`201`), partial update, soft delete (`204`) |
+| Activation / deactivation | Done — create without a password stores an unusable hash and issues a single-use activation token; deactivation bumps `token_version` and revokes every refresh family |
+| Role assignment | Done — `PATCH /users/{id}` `roleId` (role code); bumps `token_version` so the access token goes stale and refresh picks up the new role |
+| Session revocation | Done — `POST /users/{id}/revoke-sessions` (`users:manage`), plus admin reset (`POST /users/{id}/reset-password`) |
+| Method security on every admin endpoint | Done — explicit `@PreAuthorize` on all 13 handlers; reflection gate added |
+| Permission matrix | Done — `GET /api/v1/admin/permissions`; the authenticated `GET /api/v1/auth/permissions` is unchanged |
+| `V3__identity_refinements.sql` | **Not needed** — `V1` already has roles/permissions/grants and the restrictive role FK; `V2` already provides hashed single-use tokens, reused for activation. Applied migrations untouched. |
+| RBAC integration tests | Done — author, editor, administrator, super-admin and a custom role across users, roles and permissions endpoints |
+| Self-modification protection | Done — own role change, own deactivation and self-delete → `403 SELF_MODIFICATION_FORBIDDEN` |
+| Permission change without re-login | Done — `PermissionChangeEffectIT` revokes and restores a grant against one live session |
+| Standard 401/403 | Done — anonymous `401 UNAUTHORIZED`, unpermitted `403 ACCESS_DENIED`, both in the standard envelope |
+
+**Test additions (6 integration classes, 35 tests):** `AdminEndpointAuthorizationIT` (1),
+`PermissionCatalogIT` (3), `RoleManagementIT` (11), `UserManagementIT` (14),
+`RbacMatrixIT` (5), `PermissionChangeEffectIT` (1). Existing Phase 1/2 tests are unchanged
+and still green.
+
+**Anti-escalation refinement (documented in SECURITY §5.2/§18 Phase 3):** a caller may
+grant or assign only permissions it holds; `roles:manage` is the escape hatch. This is a
+strengthening of the existing §5.2 rule (which named only `roles:manage` grants) and is
+what stops an `administrator` from handing out `users:manage` or `roles:manage`.
+
+**Documented deviation:** self-modification answers `403 SELF_MODIFICATION_FORBIDDEN`
+(API_DESIGN §2) rather than the `409` noted in the earlier §5.2 text; SECURITY §5.2 was
+amended to match.
+
+### 10.1 Known limitations
+
+1. **No email delivery (D6).** Activation and admin reset tokens are returned only when
+   `cms.security.reset.expose-token=true` (dev/test); in production the account must be
+   created with a password until the email phase lands.
+2. **Role grant edits do not bump tokens.** That is intentional (permissions are read per
+   request, so revocation is immediate), but the target user's browser keeps a valid
+   access token until it expires; only authority changes.
+3. **`activity_logs` writes remain Phase 8.** User/role changes are not yet recorded in
+   the activity table; the `SECURITY` logger records authentication events only.
+4. **In-memory lockout/rate limiting** is unchanged from Phase 2 (single instance).
+
+---
+
+## 11. Phase 3 development tooling (same change)
+
+- Root `README.md`: overview, stack, prerequisites, configuration, Compose, run/test,
+  URLs, database details, pgAdmin walkthrough and links to `docs/`.
+- `docker-compose.dev.yml`: added **pgAdmin 4** (`dpage/pgadmin4:9`) as a development-only
+  service. Published on `127.0.0.1:${PGADMIN_PORT:-5050}:80`, waits for the PostgreSQL
+  healthcheck, uses `PGADMIN_DEFAULT_EMAIL`/`PGADMIN_DEFAULT_PASSWORD`, and keeps its
+  configuration in the `forma-cms-pgadmin-data` volume. The PostgreSQL service, its port
+  mapping and `forma-cms-postgres-data` are unchanged. Production manifests do not
+  include pgAdmin.
+- `.env.example`: added the pgAdmin development placeholders.

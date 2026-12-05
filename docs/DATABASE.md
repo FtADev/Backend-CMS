@@ -79,6 +79,12 @@ erDiagram
 
 Indexes: `uq_users_email (email)`, `idx_users_role (role_id)`.
 
+`updated_at` is maintained by Hibernate (`@UpdateTimestamp`) on every account write; the
+column keeps its `DEFAULT now()` so rows inserted outside the application stay valid.
+There is no `users.password_set_at` or activation column: account activation reuses
+`password_reset_tokens` (single-use, hashed, 30-minute TTL), so no Phase 3 schema change
+was required.
+
 **`roles`** — `id uuid PK`, `code varchar(64) not null unique` (frontend `RoleId`,
 e.g. `administrator`), `name`, `description`, `system boolean not null default false`
 (seeded presets cannot be deleted), timestamps.

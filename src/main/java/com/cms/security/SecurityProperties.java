@@ -17,7 +17,7 @@ public record SecurityProperties(Jwt jwt, Cookie cookie, Login login, Password p
         cookie = cookie == null ? new Cookie(false, null, null) : cookie;
         login = login == null ? new Login(null, null, null) : login;
         password = password == null ? new Password(null, null) : password;
-        reset = reset == null ? new Reset(null, false) : reset;
+        reset = reset == null ? new Reset(null, false, false) : reset;
         rateLimit = rateLimit == null ? new RateLimit(null, null, null, null, null, null) : rateLimit;
     }
 
@@ -59,7 +59,11 @@ public record SecurityProperties(Jwt jwt, Cookie cookie, Login login, Password p
         }
     }
 
-    public record Reset(Duration tokenTtl, boolean logTokens) {
+    /**
+     * Password reset settings. {@code exposeToken} returns the single-use token in admin
+     * responses; it is a development affordance because v1 has no email delivery.
+     */
+    public record Reset(Duration tokenTtl, boolean logTokens, boolean exposeToken) {
 
         public Reset {
             tokenTtl = tokenTtl == null ? Duration.ofMinutes(30) : tokenTtl;

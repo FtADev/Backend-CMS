@@ -5,6 +5,7 @@ import com.cms.auth.domain.RevokedReason;
 import com.cms.auth.repository.PasswordResetTokenRepository;
 import com.cms.common.exception.ApiException;
 import com.cms.common.exception.ErrorCode;
+import com.cms.common.exception.NotFoundException;
 import com.cms.common.util.Hashing;
 import com.cms.security.SecurityProperties;
 import com.cms.security.ratelimit.RateLimiter;
@@ -60,6 +61,9 @@ public class PasswordResetService {
         this.properties = properties.reset();
     }
 
+    public record IssuedResetToken(String rawToken, Instant expiresAt) {
+    }
+
     /** Always succeeds from the caller's point of view. */
     @Transactional
     public void requestReset(String email) {
@@ -68,15 +72,30 @@ public class PasswordResetService {
             securityLogger.passwordResetRequested(null);
             return;
         }
-        userAccounts.findByEmail(normalized).ifPresent(user -> {
-            Instant now = Instant.now();
-            tokens.invalidateOpenTokens(user.id(), now);
-            String rawToken = Hashing.newResetToken();
-            Instant expiresAt = now.plus(properties.tokenTtl());
-            tokens.save(new PasswordResetToken(UUID.randomUUID(), user.id(), Hashing.sha256Hex(rawToken), expiresAt));
-            securityLogger.passwordResetRequested(user.id());
-            events.publishEvent(new PasswordResetRequestedEvent(user.id(), user.email(), rawToken, expiresAt));
-        });
+        userAccounts.findByEmail(normalized).ifPresent(user -> issue(user.id(), user.email()));
+    }
+
+    /**
+     * Issues a reset/activation token for a known account, used by administrators. Unlike
+     * {@link #requestReset(String)} it is not rate-limited (the caller is authenticated
+     * and permission-gated) and it reports whether the account exists.
+     */
+    @Transactional
+    public IssuedResetToken issueForUser(UUID userId) {
+        UserAccount user = userAccounts.findById(userId)
+                .orElseThrow(() -> NotFoundException.of("User", userId));
+        return issue(user.id(), user.email());
+    }
+
+    private IssuedResetToken issue(UUID userId, String email) {
+        Instant now = Instant.now();
+        tokens.invalidateOpenTokens(userId, now);
+        String rawToken = Hashing.newResetToken();
+        Instant expiresAt = now.plus(properties.tokenTtl());
+        tokens.save(new PasswordResetToken(UUID.randomUUID(), userId, Hashing.sha256Hex(rawToken), expiresAt));
+        securityLogger.passwordResetRequested(userId);
+        events.publishEvent(new PasswordResetRequestedEvent(userId, email, rawToken, expiresAt));
+        return new IssuedResetToken(rawToken, expiresAt);
     }
 
     /**

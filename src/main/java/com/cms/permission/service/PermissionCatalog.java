@@ -1,6 +1,9 @@
 package com.cms.permission.service;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * The static permission catalog. It mirrors V1's seed data and the frontend's
@@ -38,6 +41,28 @@ public final class PermissionCatalog {
             new ActionDefinition("publish", "Publish"),
             new ActionDefinition("approve", "Approve"),
             new ActionDefinition("manage", "Manage"));
+
+    public static final Set<String> MODULE_IDS = MODULES.stream()
+            .map(ModuleDefinition::id)
+            .collect(Collectors.toUnmodifiableSet());
+
+    public static final Set<String> ACTION_IDS = ACTIONS.stream()
+            .map(ActionDefinition::id)
+            .collect(Collectors.toUnmodifiableSet());
+
+    private static final Map<String, String> MODULE_LABELS = MODULES.stream()
+            .collect(Collectors.toUnmodifiableMap(ModuleDefinition::id, ModuleDefinition::label));
+
+    private static final Map<String, String> ACTION_LABELS = ACTIONS.stream()
+            .collect(Collectors.toUnmodifiableMap(ActionDefinition::id, ActionDefinition::label));
+
+    public static String moduleLabel(String id) {
+        return MODULE_LABELS.getOrDefault(id, id);
+    }
+
+    public static String actionLabel(String id) {
+        return ACTION_LABELS.getOrDefault(id, id);
+    }
 
     private PermissionCatalog() {
     }

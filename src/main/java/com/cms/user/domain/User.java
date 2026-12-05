@@ -4,6 +4,8 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -36,10 +38,12 @@ public class User {
     @Column(name = "last_login_at")
     private Instant lastLoginAt;
 
-    @Column(name = "created_at", insertable = false, updatable = false)
+    @CreationTimestamp
+    @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
-    @Column(name = "updated_at", insertable = false, updatable = false)
+    @UpdateTimestamp
+    @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
     protected User() {
@@ -97,17 +101,34 @@ public class User {
 
     public void recordLogin(Instant when) {
         this.lastLoginAt = when;
-        this.updatedAt = when;
     }
 
-    public void changePassword(String newHash, Instant when) {
+    public void changePassword(String newHash) {
         this.passwordHash = newHash;
         this.tokenVersion = this.tokenVersion + 1;
-        this.updatedAt = when;
     }
 
-    public void bumpTokenVersion(Instant when) {
+    public void bumpTokenVersion() {
         this.tokenVersion = this.tokenVersion + 1;
-        this.updatedAt = when;
+    }
+
+    public void rename(String name) {
+        this.name = name;
+    }
+
+    public void changeEmail(String email) {
+        this.email = email;
+    }
+
+    public void assignRole(UUID roleId) {
+        this.roleId = roleId;
+    }
+
+    public void activate() {
+        this.active = true;
+    }
+
+    public void deactivate() {
+        this.active = false;
     }
 }

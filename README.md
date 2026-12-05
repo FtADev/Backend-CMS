@@ -1,0 +1,225 @@
+# Forma CMS — Backend
+
+Schema-driven content management backend for the Forma CMS admin (Next.js) and its
+public delivery API. It models content types, entries, media, publishing, menus,
+localization, users, roles and permissions, and exposes two surfaces:
+
+- `/api/v1/admin/**` — authenticated, permission-gated administration.
+- `/api/v1/public/**` — anonymous read-only delivery of published snapshots (later phases).
+
+Phase 1 (foundation), Phase 2 (authentication/authorization) and Phase 3 (users, roles,
+permissions) are implemented. The remaining phases are tracked in
+[docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+
+---
+
+## Technology stack
+
+| Layer | Choice |
+| --- | --- |
+| Language / runtime | Java 21 |
+| Framework | Spring Boot 3.5.16 (Spring Framework 6.2, Spring Security 6.5) |
+| Persistence | Spring Data JPA / Hibernate 6.6, PostgreSQL 16 |
+| Schema | Flyway (append-only migrations); Hibernate `ddl-auto: validate` |
+| Security | Cookie JWT (HS256), BCrypt(12), CSRF double-submit + Origin check, method security |
+| API docs | springdoc-openapi / Swagger UI |
+| Tests | JUnit 5, MockMvc, Testcontainers PostgreSQL 16 |
+| Local dependencies | Docker Compose: PostgreSQL 16 and pgAdmin 4 (development only) |
+
+## Prerequisites
+
+- **JDK 21** — `JAVA_HOME` must point at it. The Maven wrapper (`./mvnw`) uses it.
+- **Docker Desktop** — needed for the local database and for integration tests (no H2
+  fallback; the suite fails rather than skipping).
+- **Maven** — not required on `PATH`; `./mvnw` downloads Maven 3.10.2.
+
+On Windows, run the commands from Git Bash. `java` on `PATH` may still be Java 8; the
+wrapper honours `JAVA_HOME`, so always use `./mvnw`.
+
+---
+
+## Architecture and modules
+
+One deployable Spring Boot application, organised by feature under `com.cms`:
+
+| Package | Responsibility |
+| --- | --- |
+| `common` | Response envelopes (`ApiResponse`, `PageResponse`, `ApiError`), error codes, global exception handler, request ids, pagination helper |
+| `config` | Jackson, CORS, OpenAPI |
+| `security` | Stateless filter chain, JWT issue/parse, cookie factory, CSRF/Origin filter, rate limiting, `CurrentUser` and effective authorities |
+| `auth` | Login, refresh rotation and reuse detection, password change/reset, bootstrap admin |
+| `user` | Users, accounts, admin CRUD, activation/deactivation, session revocation |
+| `role` | Role CRUD, permission replacement, deletion guards |
+| `permission` | Catalog read API and role → permission grant persistence |
+| `content*`, `media`, `publishing`, … | Later phases |
+
+Rules that hold across modules:
+
+- A module owns its repository; other modules call its service.
+- Authorization is data-driven: permissions are read from `roles → role_permissions`
+  on every request, so a grant change applies without re-login.
+- Every `/api/v1/admin` handler has an explicit `@PreAuthorize`, enforced by a
+  reflection test.
+- Migrations are append-only. An applied migration is never edited.
+
+Detailed design: [PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md).
+
+---
+
+## Configuration
+
+Copy the template and adjust it locally. `.env` is git-ignored and must never be
+committed.
+
+```bash
+cp .env.example .env
+```
+
+Docker Compose reads `.env` automatically. The Spring application reads real environment
+variables (IDE run configuration, shell export, or your deployment platform) — it does
+**not** read `.env` itself. Export the values or place them in your run configuration.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `SPRING_PROFILES_ACTIVE` | yes | `dev`, `test` or `prod`. No default on purpose. |
+| `CMS_DB_URL` | prod | JDBC URL; dev defaults to `jdbc:postgresql://localhost:5433/cms` |
+| `CMS_DB_USERNAME` / `CMS_DB_PASSWORD` | prod | Database credentials; dev defaults are local-only |
+| `CMS_DB_PORT` | no | Host port Compose publishes (default `5433`) |
+| `CMS_JWT_SECRET` | prod | HS256 signing key, at least 32 bytes. Dev/test use an explicitly insecure value; prod has none. |
+| `CMS_CORS_ALLOWED_ORIGINS` | prod | Comma-separated exact origins (`http://localhost:3000` in dev) |
+| `MEDIA_ROOT` | no | Absolute media directory outside the repository |
+| `CMS_BOOTSTRAP_ADMIN_EMAIL` / `CMS_BOOTSTRAP_ADMIN_PASSWORD` | first run | Creates the first super-admin while `users` is empty |
+| `PGADMIN_DEFAULT_EMAIL` / `PGADMIN_DEFAULT_PASSWORD` | no | Development pgAdmin login |
+| `PGADMIN_PORT` | no | Host port for pgAdmin (default `5050`) |
+
+Production configuration contains no development credentials; missing required values
+fail startup rather than falling back.
+
+---
+
+## Start PostgreSQL (and pgAdmin)
+
+```bash
+docker compose -f docker-compose.dev.yml up -d
+docker compose -f docker-compose.dev.yml ps        # both services should report healthy
+```
+
+- PostgreSQL 16 is published on `localhost:5433` (this workstation already uses 5432).
+  The schema is created by Flyway on application startup.
+- pgAdmin 4 is published on `127.0.0.1:5050` only. It is not part of any production
+  deployment.
+
+Stop the stack without deleting data:
+
+```bash
+docker compose -f docker-compose.dev.yml down
+```
+
+The named volumes `forma-cms-postgres-data` and `forma-cms-pgadmin-data` persist the
+database and the pgAdmin configuration. `docker compose ... down -v` deletes them — do
+not run it unless you intend to lose the local database.
+
+---
+
+## Run the application locally
+
+```bash
+SPRING_PROFILES_ACTIVE=dev ./mvnw spring-boot:run
+```
+
+Flyway applies pending migrations, Hibernate validates the schema, and the app listens on
+`http://localhost:8080`. To create the first administrator, set
+`CMS_BOOTSTRAP_ADMIN_EMAIL` and `CMS_BOOTSTRAP_ADMIN_PASSWORD` before that first start
+(the initializer only runs while `users` is empty).
+
+Health checks:
+
+```bash
+curl http://localhost:8080/actuator/health        # public, minimal
+```
+
+The admin health endpoint requires an authenticated session with `settings:read`.
+
+---
+
+## Tests
+
+```bash
+./mvnw test        # unit tests only
+./mvnw verify      # unit + integration tests (Testcontainers PostgreSQL 16)
+```
+
+Integration tests (`*IT`) start one `postgres:16-alpine` container per JVM and share it
+across classes; Docker must be running. Tests never skip because Docker is missing.
+
+---
+
+## URLs and database access
+
+| URL | Purpose |
+| --- | --- |
+| `http://localhost:8080/swagger-ui.html` | Swagger UI |
+| `http://localhost:8080/v3/api-docs` | OpenAPI 3 document |
+| `http://localhost:8080/api/v1/admin/health` | App + database status (`settings:read`) |
+| `http://localhost:8080/actuator/health` | Public liveness/readiness |
+| `http://localhost:5050` | pgAdmin 4 (development only) |
+
+Local database connection:
+
+| Setting | Value |
+| --- | --- |
+| Host (from the host machine) | `localhost` |
+| Port (host) | `5433` |
+| Database | `cms` |
+| User | `cms` |
+| Password | `CMS_DB_PASSWORD` (default `cms_dev_password` in Compose) |
+| URL | `jdbc:postgresql://localhost:5433/cms` |
+
+Shell access:
+
+```bash
+docker exec -it forma-cms-postgres psql -U cms -d cms
+```
+
+### pgAdmin 4
+
+1. Open <http://localhost:5050> and log in with `PGADMIN_DEFAULT_EMAIL` /
+   `PGADMIN_DEFAULT_PASSWORD` (defaults: `admin@example.com` / `pgadmin_dev_password`).
+2. **Register the server**: right-click *Servers* → *Register* → *Server…*.
+3. On the **General** tab set a display name, e.g. `Forma CMS (dev)`.
+4. On the **Connection** tab use:
+   - Host: `postgres` — the Compose service name, because pgAdmin talks to PostgreSQL
+     inside the Compose network.
+   - Port: `5432` — the internal container port, **not** the host-mapped `5433`.
+   - Maintenance database: `cms`
+   - Username: `cms`
+   - Password: the value of `CMS_DB_PASSWORD` (default `cms_dev_password`).
+5. Save, expand `Forma CMS (dev)` → *Databases* → `cms` → *Schemas* → `public` →
+   *Tables* to browse `users`, `roles`, `permissions`, `role_permissions`,
+   `refresh_tokens` and `password_reset_tokens`.
+
+The GUI is loopback-only. Do not add it to production Compose files or expose port 5050
+publicly.
+
+---
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md) | Architecture, module boundaries, frontend mapping |
+| [docs/SECURITY.md](docs/SECURITY.md) | Authentication, authorization, CSRF/CORS, threat model |
+| [docs/API_DESIGN.md](docs/API_DESIGN.md) | Endpoint contracts, envelopes, error codes |
+| [docs/DATABASE.md](docs/DATABASE.md) | Schema, migrations, indexing rules |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, profiles, curl walkthrough, troubleshooting |
+| [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) | Phase plan, gates and phase reports |
+
+## Known limitations
+
+- No SMTP in v1: password-reset (and account-activation) tokens are surfaced only in the
+  development log and, when `cms.security.reset.expose-token=true`, in admin responses.
+  Production must create users with a password.
+- Login lockout and rate limiting are in-memory (single instance) until the Redis phase.
+- Activity-log persistence, API-client bearer authentication and the public delivery API
+  arrive in later phases.
+- This repository holds the backend only; the Next.js frontend is integrated in Phase 9.

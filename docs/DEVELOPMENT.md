@@ -14,6 +14,7 @@ Operational instructions for running the backend locally. Architectural rules li
 | Maven | via `./mvnw` | Wrapper resolves Maven 3.10.2; no system install needed. |
 | Docker Desktop | running | Required for `docker-compose.dev.yml` and for Testcontainers integration tests. |
 | PostgreSQL | 16 (`postgres:16-alpine`) | Supplied by Compose locally and by Testcontainers in tests. |
+| pgAdmin 4 | Compose service, optional | Development GUI at <http://localhost:5050>; loopback only, never deployed (see the root `README.md`). |
 
 There is **no H2 fallback**: integration tests fail if Docker is unavailable rather than
 silently passing on a different database.
@@ -76,6 +77,9 @@ Secrets are never committed; `.env` is ignored and only `.env.example` is tracke
 | `http://localhost:8080/api/v1/auth/csrf` | public | Issues the `XSRF-TOKEN` cookie |
 | `http://localhost:8080/api/v1/auth/me` | access cookie | Identity, role and effective permissions |
 | `http://localhost:8080/api/v1/admin/health` | `settings:read` | Application + database status |
+| `http://localhost:8080/api/v1/admin/users` | `users:*` | User administration, activation and session revocation |
+| `http://localhost:8080/api/v1/admin/roles` | `roles:*` | Role CRUD and permission replacement |
+| `http://localhost:8080/api/v1/admin/permissions` | `roles:read` | Assignable permission catalog |
 | `http://localhost:8080/actuator/health` | public | Minimal liveness/readiness |
 
 Everything else is authenticated by default; `@PreAuthorize` adds the permission gate.
@@ -135,6 +139,12 @@ initializer. If Docker is not running the suite fails; it is never skipped.
 docker exec -it forma-cms-postgres psql -U cms -d cms
 ```
 
+For a GUI, open <http://localhost:5050> (pgAdmin 4 from `docker-compose.dev.yml`) and
+register a server with host `postgres`, port `5432`, database `cms`, user `cms` and the
+value of `CMS_DB_PASSWORD`. Use the Compose service name and internal port, not the
+host-mapped `localhost:5433`. Credentials come from `PGADMIN_DEFAULT_EMAIL` /
+`PGADMIN_DEFAULT_PASSWORD`. The full walkthrough is in the root `README.md`.
+
 Useful checks:
 
 ```sql
@@ -155,3 +165,4 @@ select count(*) from permissions;
 | `Schema validation: missing table` | `ddl-auto` changed or migration not applied | Keep `validate`, run the application once to apply Flyway. |
 | Port 5433 already in use | Another PostgreSQL is running | Set `CMS_DB_PORT=5434` and `CMS_DB_URL` accordingly. |
 | `password authentication failed for user "cms"` | The app reached a different PostgreSQL (this host runs a native service on 5432) | Use the Compose port: `CMS_DB_URL=jdbc:postgresql://localhost:5433/cms`. |
+| pgAdmin cannot connect to `postgres:5432` | The server was registered with `localhost` or port `5433` | Inside Compose the host is the service name `postgres` and the port is `5432`. |

@@ -17,7 +17,7 @@
 | Timestamps | ISO-8601 UTC with `Z`, e.g. `2026-01-01T10:00:00Z` |
 | Success envelope | `{ "data": …, "meta": { … } }` |
 | Error envelope | `{ "error": { "code", "message", "traceId", "fields": [] } }` |
-| Pagination | `?page=0&size=25&sort=updatedAt,desc`; `size` capped (default 25, max 100) |
+| Pagination | `?page=1&size=25&sort=updatedAt,desc`; page numbers are **1-based**, `size` capped (default 25, max 100). An unsupported sort field/direction → `400 INVALID_SORT`. |
 | Filtering | documented per endpoint; unknown parameter → `400 UNKNOWN_PARAMETER` |
 | Idempotency | mutating requests may carry `Idempotency-Key`; duplicate within 24 h replays the stored result (Phase 8 for webhooks/API clients; elsewhere `If-Match`/optimistic locking) |
 | Concurrency | mutable resources return `ETag`; `PATCH`/`PUT` accept `If-Match` and answer `412` on mismatch (admin UI may also send `version`) |
@@ -74,29 +74,50 @@ Page metadata: `{ page, size, totalElements, totalPages, hasNext, requestId, tim
 
 | Method | Path | Permission | Notes |
 | --- | --- | --- | --- |
-| GET | `/` | `users:read` | `?search=&roleId=&active=&page&size&sort` |
+| GET | `/` | `users:read` | `?search=&roleId=&active=&page=1&size=25&sort=createdAt,desc`; `search` matches name or email, `roleId` is a role **code**; sortable: `name`, `email`, `active`, `createdAt`, `updatedAt`, `lastLoginAt` |
 | GET | `/{id}` | `users:read` | |
-| POST | `/` | `users:create` | `CreateUserRequest {name,email,password?,roleId}`; without a password an unusable hash is stored and an activation token is generated (returned once in dev, never in prod) |
-| PATCH | `/{id}` | `users:update` | `{name?, email?, roleId?, active?}` |
-| DELETE | `/{id}` | `users:delete` | soft: sets `active=false`; self-delete → `409` |
-| POST | `/{id}/revoke-sessions` | `users:manage` | revokes every refresh family |
-| POST | `/{id}/reset-password` | `users:manage` | admin-initiated reset token |
+| POST | `/` | `users:create` | `CreateUserRequest {name,email,password?,roleId}` → `201` + `Location`. Without a password an unusable hash is stored and a single-use activation token is generated. The token is returned as `activationToken` only where `cms.security.reset.expose-token=true` (dev/test), never in prod. |
+| PATCH | `/{id}` | `users:update` | `{name?, email?, roleId?, active?}`. Changing the role bumps `token_version` (the old access token becomes `401 TOKEN_STALE`; refresh picks up the new role). Deactivation also revokes every refresh family. |
+| DELETE | `/{id}` | `users:delete` | soft delete: `active=false`, `token_version` bumped, sessions revoked; `204` |
+| POST | `/{id}/revoke-sessions` | `users:manage` | bumps `token_version` and revokes every refresh family; `204` |
+| POST | `/{id}/reset-password` | `users:manage` | issues a single-use reset token; `{token?, expiresAt}` (token only with `expose-token`) |
+
+Self-modification — changing your own role or active flag, and deleting yourself — is
+rejected with `403 SELF_MODIFICATION_FORBIDDEN`. A caller may only assign a role whose
+effective permissions it already holds, unless it has `roles:manage`. Role assignment to
+a user is `roleId` = role code.
 
 `UserResponse {id,name,email,roleId,roleName,active,createdAt,updatedAt,lastLoginAt}`.
+Creation returns the same fields plus `activationToken` (`AdminUserResponse`).
 
 ### Roles — `/api/v1/admin/roles`
 
 | Method | Path | Permission |
 | --- | --- | --- |
-| GET | `/` | `roles:read` |
+| GET | `/` | `roles:read` — all roles with grants and `userCount`, presets first |
 | GET | `/{code}` | `roles:read` |
-| POST | `/` | `roles:create` — `{name, description?, permissions: Record<module, action[]>}` |
-| PUT | `/{code}` | `roles:update` — full permission replacement |
-| DELETE | `/{code}` | `roles:delete` — `409 ROLE_IN_USE` if assigned; system roles cannot be deleted |
+| POST | `/` | `roles:create` — `{code?, name, description?, permissions: Record<module, action[]>}`; `201` + `Location` |
+| PUT | `/{code}` | `roles:update` — full replacement of name, description and grants; the code is immutable |
+| DELETE | `/{code}` | `roles:delete` — `409 ROLE_IN_USE` if assigned; `409 CONFLICT` for system roles |
 
 `RoleResponse {id, name, description, permissions: {content:[…], …}, system, userCount}`
 where `id` is the role's `code` — the same string the frontend stores in
-`WorkspaceUser.roleId`.
+`WorkspaceUser.roleId`. `code` is optional on create: when omitted it is slugified from
+the name and must match `^[a-z0-9][a-z0-9-]{1,63}$`; duplicates → `409 DUPLICATE_KEY`.
+
+Guards: unknown modules/actions → `400 VALIDATION_FAILED` with
+`error.fields[].path = permissions.<module>`; a caller without `roles:manage` cannot
+grant any permission it does not hold (`403 ACCESS_DENIED`); `super-admin` must keep
+`roles:manage` (`409 CONFLICT`).
+
+### Permission catalog — `/api/v1/admin/permissions`
+
+| Method | Path | Permission |
+| --- | --- | --- |
+| GET | `/` | `roles:read` — `{modules:[{id,label,actions:[{id,label,key}]}]}` with 13 modules × 7 actions (91 keys) |
+
+The catalog describes what is assignable. Mounted separately from `GET /api/v1/auth/permissions`
+(which returns the same matrix to any authenticated user for the dashboard).
 
 ---
 

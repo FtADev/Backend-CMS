@@ -25,6 +25,8 @@ cms:
       secure: false
     reset:
       log-tokens: false
+      # Tests activate newly created accounts through the returned token.
+      expose-token: true
     rate-limit:
       # The whole suite shares one application context, so the per-IP buckets are made
       # generous; per-email lockout and the limiter itself are tested explicitly.

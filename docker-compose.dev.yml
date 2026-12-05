@@ -25,6 +25,39 @@ services:
       retries: 10
       start_period: 10s
 
+  # Development-only database GUI. Never part of a production deployment: the port is
+  # bound to loopback, credentials come from the environment, and there is no published
+  # image in any prod manifest.
+  pgadmin:
+    image: dpage/pgadmin4:9
+    container_name: forma-cms-pgadmin
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        # Wait for the database to accept connections before the GUI starts.
+        condition: service_healthy
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-pgadmin_dev_password}
+      PGADMIN_DISABLE_POSTFIX: "True"
+      PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED: "False"
+      TZ: UTC
+    ports:
+      # Loopback only: the GUI is not reachable from the network.
+      - "127.0.0.1:${PGADMIN_PORT:-5050}:80"
+    volumes:
+      # Persists registered servers and pgAdmin preferences between restarts.
+      - pgadmin-data:/var/lib/pgadmin
+    healthcheck:
+      # pgAdmin ships Python; /misc/ping answers 200 once the GUI is serving.
+      test: ["CMD-SHELL", "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:80/misc/ping\")'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
 volumes:
   postgres-data:
     name: forma-cms-postgres-data
+  pgadmin-data:
+    name: forma-cms-pgadmin-data

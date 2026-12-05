@@ -172,9 +172,12 @@ Everything else under `/api/v1/admin/**` is authenticated.
    - `publishing` requires `publishing:publish` **or** `content:publish` for the
      transition being attempted; approving own content requires `publishing:approve`.
    - Users cannot deactivate or change the role of their own account through the admin
-     API (`409 SELF_MODIFICATION_FORBIDDEN`).
-   - A user must have `roles:manage` to grant a role containing `roles:manage`
-     (prevents permission laundering without `manage` being explicit).
+     API, and cannot delete themselves (`403 SELF_MODIFICATION_FORBIDDEN`; API_DESIGN
+     lists the code under 403, resolving the earlier 409 note).
+   - A user may grant or assign only permissions it already holds. `roles:manage` is the
+     explicit escape hatch: without it, the requested grants must be a subset of the
+     caller's effective permissions, so a role containing `roles:manage` can only be
+     created or assigned by a holder of `roles:manage` (prevents permission laundering).
 3. **Data**: repository queries never take an authorization decision from a request
    parameter. The caller's identity comes from `CurrentUser`.
 
@@ -184,10 +187,15 @@ protected method results in 401, authenticated-but-unpermitted in 403, via
 
 ### 5.3 Permission changes and revocation
 
-- Permission changes take effect on the next request (authorities are loaded per
-  request, not from the token).
-- Role changes bump the target user's `token_version`, so their access token is
-  invalid and they must refresh; refresh issues a token with the new role.
+- Permission changes (editing a role's grants) take effect on the next request:
+  authorities are loaded per request, not from the token, and no session or token is
+  touched. `PermissionChangeEffectIT` revokes and restores a grant against a live session.
+- Role assignment changes bump the target user's `token_version`, so their access token
+  is invalid (`401 TOKEN_STALE`) and they must refresh; refresh issues a token with the
+  new role. Deactivation and `revoke-sessions` additionally revoke every refresh family.
+- Role deletion is guarded: system roles cannot be deleted, and a role assigned to any
+  user answers `409 ROLE_IN_USE`. The `users.role_id` foreign key is `ON DELETE RESTRICT`
+  as a second line of defence.
 
 ---
 
@@ -591,3 +599,44 @@ Decisions taken while implementing this specification; nothing here weakens a co
    `SELECT … FOR UPDATE`, so a second concurrent submission waits for the first to commit
    and then sees `used_at` set. No conditional-update retry loop is needed, and the
    password write and session revocation commit atomically with the consumption.
+
+---
+
+## 18. Phase 3 implementation notes
+
+1. **No new migration was required.** `V1` already defines roles, permissions, grants,
+   users and the `ON DELETE RESTRICT` role foreign key; `V2` already provides the hashed
+   single-use token table. Account activation therefore reuses `password_reset_tokens`
+   (hashed, 30-minute TTL, single use) instead of adding an activation column, and role
+   deletion cannot orphan users even if a check is bypassed. `V3__identity_refinements.sql`
+   was deliberately not created.
+2. **Every admin handler is gated.** Users, roles, permissions and the existing health
+   controller carry an explicit `@PreAuthorize`; `AdminEndpointAuthorizationIT` reflects
+   over the live context and fails when an `/api/v1/admin` handler has a missing or blank
+   annotation, including controllers added by future phases.
+3. **Anti-escalation guard.** `GrantGuard` requires the requested effective grants to be
+   a subset of the caller's effective permissions; only `roles:manage` bypasses it. It is
+   applied to role creation/update and to user creation/role assignment, so a delegated
+   user manager cannot hand out permissions it does not hold and cannot create or assign
+   a role containing `roles:manage`.
+4. **Self-modification.** Changing your own role or active flag and deleting yourself are
+   rejected with `403 SELF_MODIFICATION_FORBIDDEN` (API_DESIGN lists the code under 403;
+   this supersedes the 409 noted in earlier revisions of §5.2). Editing your own name or
+   email is allowed — it cannot change authority.
+5. **Session effects.** Role assignment bumps `token_version` (stale access token →
+   `401 TOKEN_STALE`, refresh picks up the new role). Deactivation, soft delete and
+   `revoke-sessions` bump `token_version` and revoke every refresh family. Editing a
+   role's grants touches no token; authorities are re-read per request.
+6. **Role safety rails.** System roles cannot be deleted (`409 CONFLICT`), an assigned
+   role cannot be deleted (`409 ROLE_IN_USE`), the `super-admin` role must retain
+   `roles:manage` (`409 CONFLICT`), and role codes are validated slugs that are immutable
+   after creation. A permission key the catalog does not define is a `400`, never a
+   silently ignored grant.
+7. **Activation/reset token exposure.** Tokens are returned in admin responses only when
+   `cms.security.reset.expose-token=true` (dev and test). Production keeps it false: v1
+   has no email delivery, so production administrators create accounts with a password
+   or trigger a reset whose token is delivered out of band in a later email phase. Tokens
+   are never logged in production (`log-tokens=false`).
+8. **Soft delete.** `DELETE /api/v1/admin/users/{id}` sets `active=false`, bumps the
+   credential epoch and revokes sessions; the row is retained for audit and referential
+   integrity. Deactivating an already inactive user is idempotent.

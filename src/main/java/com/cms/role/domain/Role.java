@@ -29,6 +29,14 @@ public class Role {
     protected Role() {
     }
 
+    public Role(UUID id, String code, String name, String description, boolean system) {
+        this.id = id;
+        this.code = code;
+        this.name = name;
+        this.description = description;
+        this.system = system;
+    }
+
     public UUID getId() {
         return id;
     }
@@ -47,5 +55,10 @@ public class Role {
 
     public boolean isSystem() {
         return system;
+    }
+
+    public void rename(String name, String description) {
+        this.name = name;
+        this.description = description;
     }
 }

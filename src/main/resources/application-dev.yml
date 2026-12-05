@@ -33,5 +33,7 @@ cms:
     cookie:
       secure: false
     reset:
-      # D6: no SMTP in v1, so reset tokens are visible in the dev log only.
+      # D6: no SMTP in v1, so reset/activation tokens are visible in the dev log and in
+      # admin responses. Production keeps both off.
       log-tokens: true
+      expose-token: true
