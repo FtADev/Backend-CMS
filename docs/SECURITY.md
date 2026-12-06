@@ -180,6 +180,13 @@ Everything else under `/api/v1/admin/**` is authenticated.
      created or assigned by a holder of `roles:manage` (prevents permission laundering).
 3. **Data**: repository queries never take an authorization decision from a request
    parameter. The caller's identity comes from `CurrentUser`.
+4. **Entries (Phase 5)**: every handler under `/api/v1/admin/entries` declares one of
+   `content:read`, `content:create`, `content:update`, `content:delete`. Create/update
+   never accept an actor id from the body; `author_id`/`created_by`/`updated_by` come
+   from `CurrentUser`. Relation targets are re-checked against the database and their
+   content type, so a client cannot smuggle an incompatible id into a relation row.
+   Entry JSON is capped at `cms.entries.max-data-bytes` (default 256KB) before
+   persistence; unknown keys are preserved but never interpreted as SQL identifiers.
 
 `@EnableMethodSecurity(prePostEnabled = true)` is configured once. Anonymous access to a
 protected method results in 401, authenticated-but-unpermitted in 403, via

@@ -72,13 +72,18 @@ class ContentModelMigrationIT extends AbstractIntegrationTest {
             assertThat(tableExists(schema, "content_types")).isTrue();
             assertThat(tableExists(schema, "content_type_fields")).isTrue();
             assertThat(tableExists(schema, "content_type_versions")).isTrue();
+            assertThat(tableExists(schema, "entries")).isTrue();
+            assertThat(tableExists(schema, "locales")).isTrue();
             assertThat(count(schema, "content_types")).isZero();
+            assertThat(jdbcTemplate.queryForObject(
+                    "select count(*) from " + schema + ".locales where code in ('en', 'fa-IR')",
+                    Integer.class)).isEqualTo(2);
 
             List<String> applied = jdbcTemplate.queryForList(
                     "select version from " + schema
                             + ".flyway_schema_history where success and version is not null order by installed_rank",
                     String.class);
-            assertThat(applied).containsExactly("1", "2", "4");
+            assertThat(applied).containsExactly("1", "2", "4", "5");
 
             var alreadyCurrent = Flyway.configure()
                     .dataSource(Objects.requireNonNull(jdbcTemplate.getDataSource()))
@@ -88,8 +93,70 @@ class ContentModelMigrationIT extends AbstractIntegrationTest {
                     .load()
                     .migrate();
             assertThat(alreadyCurrent.migrationsExecuted)
-                    .as("an already-V4 database is a no-op")
+                    .as("an already-V5 database is a no-op")
                     .isZero();
+        } finally {
+            jdbcTemplate.execute("drop schema if exists " + schema + " cascade");
+        }
+    }
+
+    @Test
+    void upgradesAnExistingV4SchemaWithoutLosingContentTypesOrVersions() {
+        String schema = "phase5_legacy_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        try {
+            Flyway.configure()
+                    .dataSource(Objects.requireNonNull(jdbcTemplate.getDataSource()))
+                    .schemas(schema)
+                    .defaultSchema(schema)
+                    .locations("classpath:db/migration")
+                    .target(MigrationVersion.fromVersion("4"))
+                    .load()
+                    .migrate();
+
+            jdbcTemplate.update("""
+                    insert into %s.content_types (uid, api_id, name, kind, version, title_field)
+                    values ('legacy-articles', 'legacy-articles', 'Legacy articles', 'COLLECTION', 3, 'title')
+                    """.formatted(schema));
+            UUID typeId = jdbcTemplate.queryForObject(
+                    "select id from " + schema + ".content_types where uid = 'legacy-articles'", UUID.class);
+            jdbcTemplate.update("""
+                    insert into %s.content_type_fields
+                        (content_type_id, key, name, type, required, localized, position)
+                    values (?, 'title', 'Title', 'Text', true, false, 0)
+                    """.formatted(schema), typeId);
+            jdbcTemplate.update("""
+                    insert into %s.content_type_versions (content_type_id, version, snapshot)
+                    values (?, 3, '{"uid":"legacy-articles","fields":[]}'::jsonb)
+                    """.formatted(schema), typeId);
+            jdbcTemplate.update("""
+                    insert into %s.content_types (uid, api_id, name, kind, version)
+                    values ('legacy-hero', 'legacy-hero', 'Legacy hero', 'COMPONENT', 2)
+                    """.formatted(schema));
+
+            Flyway.configure()
+                    .dataSource(Objects.requireNonNull(jdbcTemplate.getDataSource()))
+                    .schemas(schema)
+                    .defaultSchema(schema)
+                    .locations("classpath:db/migration")
+                    .load()
+                    .migrate();
+
+            assertThat(jdbcTemplate.queryForObject(
+                    "select version from " + schema + ".content_types where uid = 'legacy-articles'",
+                    Integer.class)).isEqualTo(3);
+            assertThat(jdbcTemplate.queryForObject(
+                    "select count(*) from " + schema + ".content_type_fields where key = 'title'",
+                    Integer.class)).isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject(
+                    "select count(*) from " + schema + ".content_type_versions where version = 3",
+                    Integer.class)).isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject(
+                    "select version from " + schema + ".content_types where uid = 'legacy-hero'",
+                    Integer.class)).isEqualTo(2);
+            assertThat(count(schema, "content_types")).isEqualTo(2);
+            assertThat(jdbcTemplate.queryForObject(
+                    "select count(*) from " + schema + ".entries", Integer.class)).isZero();
+            assertThat(count(schema, "locales")).isEqualTo(2);
         } finally {
             jdbcTemplate.execute("drop schema if exists " + schema + " cascade");
         }

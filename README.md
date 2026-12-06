@@ -87,6 +87,7 @@ variables (IDE run configuration, shell export, or your deployment platform) —
 | `CMS_DB_PORT` | no | Host port Compose publishes (default `5433`) |
 | `CMS_JWT_SECRET` | prod | HS256 signing key, at least 32 bytes. Dev/test use an explicitly insecure value; prod has none. |
 | `CMS_CORS_ALLOWED_ORIGINS` | prod | Comma-separated exact origins (`http://localhost:3000` in dev) |
+| `CMS_ENTRIES_MAX_DATA_BYTES` | no | Maximum JSON size of one entry's `data` (default `256KB`); oversized writes answer `413 ENTRY_TOO_LARGE` |
 | `MEDIA_ROOT` | no | Absolute media directory outside the repository |
 | `CMS_BOOTSTRAP_ADMIN_EMAIL` / `CMS_BOOTSTRAP_ADMIN_PASSWORD` | first run | Creates the first super-admin while `users` is empty |
 | `PGADMIN_DEFAULT_EMAIL` / `PGADMIN_DEFAULT_PASSWORD` | no | Development pgAdmin login |

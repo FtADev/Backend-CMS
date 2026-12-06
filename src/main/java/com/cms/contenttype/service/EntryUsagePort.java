@@ -10,4 +10,12 @@ import java.util.UUID;
 public interface EntryUsagePort {
 
     boolean hasEntries(UUID contentTypeId);
+
+    /**
+     * Whether stored entry block values still name a component, even after it was removed
+     * from every schema. Default false keeps the Phase 4 test double compatible.
+     */
+    default boolean componentValuesExist(String componentUid) {
+        return false;
+    }
 }

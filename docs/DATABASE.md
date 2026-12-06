@@ -206,11 +206,12 @@ Indexes:
 optional `idx_entries_data_gin using gin (data jsonb_path_ops)` created per
 content type only when filtering is enabled (Phase 5 decision, measured).
 
-**`entry_versions`** — `id`, `entry_id` FK cascade, `version int`, `data jsonb`,
-`status varchar(20)`, `published boolean`, `created_by`, `created_at`,
-`note varchar(200)`. Unique `(entry_id, version)`. Created on publish and on explicit
-snapshot/restore; retention keeps the last 50 per entry plus the currently published
-one.
+**`entry_versions`** — `id`, `entry_id` FK cascade, `version int`, `schema_version int`,
+`data jsonb`, `status varchar(20)`, `published boolean`, `created_by`, `created_at`,
+`note varchar(200)`. Unique `(entry_id, version)`. Phase 5 appends one row on every
+create/update, capturing the full document and the content-type version at that moment;
+Phase 7 adds `published = true` rows for publish snapshots. Retention keeps the last 50
+per entry (pruned in the same transaction).
 
 **`entry_relations`** — derived index of relation field values, written in the same
 transaction as the entry:
@@ -221,8 +222,10 @@ indexes on `target_entry_id` (reverse lookups) and `field_key`. A FK to
 `on delete restrict` for the target (a referenced published entry cannot be deleted).
 
 **`entry_media_refs`** — `entry_id`, `field_key`, `asset_id`, `item_index int`,
-PK `(entry_id, field_key, item_index)`, FK to `media_assets` with `on delete restrict`.
-Derived on every entry save; used by the media delete guard.
+PK `(entry_id, field_key, item_index)`, index on `asset_id`. Derived on every entry save.
+Phase 5 intentionally has **no FK to `media_assets`** because that table arrives in V6;
+Phase 6 adds the FK non-destructively (`ADD CONSTRAINT ... NOT VALID` then `VALIDATE`)
+and the media delete guard.
 
 ### 3.3 Media
 
@@ -399,11 +402,12 @@ the phase report. No `jsonb` expression indexes on individual fields in v1.
 | --- | --- | --- |
 | `V1` | `pgcrypto`, `users`, `roles`, `permissions`, `role_permissions` (seed 4 roles, 91 permissions), `settings` singleton row | 1 |
 | `V2` | `refresh_tokens`, `password_reset_tokens` (**applied**) | 2 |
-| `V3` | `content_types`, `content_type_fields`, `content_type_versions` | 4 |
-| `V4` | `entries`, `entry_versions`, `entry_relations`, `entry_media_refs`, `locales` seed | 5 |
-| `V5` | `media_assets` | 6 |
-| `V6` | publication columns/additions, scheduled index | 7 |
-| `V7` | `menus`, `menu_items`, `api_clients`, `webhook_endpoints`, `webhook_deliveries`, `activity_logs` | 8 |
+| `V3` | Reserved (unused) | — |
+| `V4` | `content_types`, `content_type_fields`, `content_type_versions` | 4 |
+| `V5` | `entries`, `entry_versions`, `entry_relations`, `entry_media_refs`, `locales` + `en`/`fa-IR` seed | 5 |
+| `V6` | `media_assets` (+ non-destructive FK from `entry_media_refs`) | 6 |
+| `V7` | publication columns/additions, scheduled index, locale management | 7 |
+| `V8` | `menus`, `menu_items`, `api_clients`, `webhook_endpoints`, `webhook_deliveries`, `activity_logs` | 8 |
 
 Rules: one logical change per migration; never edit an applied migration; destructive
 changes (column drop) require a two-step migration (add + backfill, drop in the next

@@ -62,6 +62,12 @@ public abstract class AbstractSchemaIT extends AbstractIdentityIT {
         return request;
     }
 
+    /** Adds the schema's title field, which entry titles/revisions derive from. */
+    protected static Map<String, Object> titled(Map<String, Object> schema, String titleField) {
+        schema.put("titleField", titleField);
+        return schema;
+    }
+
     protected String createContentType(Session admin, Map<String, Object> request) throws Exception {
         MvcResult result = mockMvc.perform(authedWrite(post("/api/v1/admin/content-types"), admin, request))
                 .andExpect(status().isCreated())
@@ -80,6 +86,17 @@ public abstract class AbstractSchemaIT extends AbstractIdentityIT {
     @AfterEach
     void removeSchemaFixtures() {
         for (String uid : createdSchemaUids) {
+            // Entries restrict their content type; relation targets restrict each other.
+            jdbcTemplate.update("""
+                    delete from entry_relations r
+                     using entries e, content_types ct
+                     where (r.source_entry_id = e.id or r.target_entry_id = e.id)
+                       and e.content_type_id = ct.id and ct.uid = ?
+                    """, uid);
+            jdbcTemplate.update("""
+                    delete from entries e using content_types ct
+                     where e.content_type_id = ct.id and ct.uid = ?
+                    """, uid);
             jdbcTemplate.update("delete from content_types where uid = ?", uid);
         }
         createdSchemaUids.clear();

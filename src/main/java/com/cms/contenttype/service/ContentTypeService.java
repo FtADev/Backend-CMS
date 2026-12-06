@@ -227,9 +227,9 @@ public class ContentTypeService {
         graphLock.acquire();
         ContentType type = requireForUpdate(uid, kinds);
         if (type.getKind() == ContentTypeKind.COMPONENT) {
-            if (usage.isComponentReferenced(uid)) {
+            if (usage.isComponentReferenced(uid) || entryUsage.componentValuesExist(uid)) {
                 throw new ApiException(ErrorCode.CONFLICT,
-                        "Component '" + uid + "' is still referenced by a schema field.");
+                        "Component '" + uid + "' is still referenced by a schema field or entry data.");
             }
         } else if (usage.isRelationTarget(uid)) {
             throw new ApiException(ErrorCode.CONFLICT,

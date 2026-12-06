@@ -601,3 +601,81 @@ Focused follow-up to `6f2f723`, no new module or Phase 5 work.
 `./mvnw -B verify` → **BUILD SUCCESS**, 165 tests (29 unit + 136 Testcontainers
 integration), 0 failures, 0 errors, 0 skipped. The dev database remains on V4 with its
 identity and content-model data intact (no schema change in this fix).
+
+---
+
+## 13. Phase 5 report (2026-12-06)
+
+**Status: complete — awaiting review.** `./mvnw -B verify` → **BUILD SUCCESS**, **185 tests**
+(32 unit + 153 Testcontainers integration), 0 failures, 0 errors, 0 skipped.
+
+| Deliverable | Result |
+| --- | --- |
+| `entry/` module | Done — `api`, `dto`, `domain`, `repository`, `service`, `mapper`; entries reference an existing content type and configured locale; collection and single types share the same write path |
+| `V5__entries.sql` | Done — append-only `locales` (+ `en`/`fa-IR` seed), `entries`, `entry_versions`, `entry_relations`, `entry_media_refs`; FKs, checks, unique translation/slug keys, JSONB GIN and query indexes; V1–V4 untouched |
+| JSONB persistence | Done — `data` is the working document, `published_data` exists but is never written; every read returns unknown/`__` keys unchanged |
+| `FieldValueValidator` | Done — all 22 frontend types, required/empty, text lengths, numeric bounds/precision, dates, email/URL/colour/UID formats, options, multi-value arrays, media reference shape, relation cardinality/targets, components/dynamic zones (depth ≤ 5); `422 ENTRY_VALIDATION_FAILED` with `error.fields[]` paths; direct unit tests call the service without MockMvc |
+| Relations | Done — client ids are re-checked against `entries` and the target content type; cardinality enforced; rows replaced atomically with the document; reverse lookup paged; source deletion cascades and target deletion is `409` |
+| Media references | Done — `{id, alt?}` references mirrored to `entry_media_refs` with field/item index; no FK or existence claim until Phase 6 (documented boundary) |
+| Localization groups | Done — `translation_group_id` is the stable relationship, one entry per `(group, locale)`, `GET/POST /{id}/translations`; slug matching is not used; locale CRUD remains Phase 7 |
+| Revisions | Done — immutable snapshot on every create/update with `schema_version`, status and author; history and single-revision retrieval; latest 50 retained |
+| Optimistic locking | Done — `@Version` + `SELECT … FOR UPDATE`; stale `version` or `If-Match` answers `409 CONCURRENT_MODIFICATION`; revision/relation/media writes roll back with the document |
+| List/filter/sort/search | Done — 1-based paging with totals, allowlisted sort + `id` tiebreaker, search on title/slug, typed JSONB filters (`eq/ne/in/gt/gte/lt/lte/contains/exists`), numeric CAST guarded by `jsonb_typeof`, all values bound |
+| Entry usage adapter | Done — `EntryUsageAdapter` replaces `NoEntriesUsage`; type/field guards now see real rows; component deletion also rejects components still present in stored block data |
+| Size limit | Done — `cms.entries.max-data-bytes` (default 256KB), checked before persistence, `413 ENTRY_TOO_LARGE`; under/over tests |
+| Documentation | Done — API, database, structure, security, implementation plan and README configuration updated |
+
+**Endpoints and permissions**
+
+| Endpoint | Permission |
+| --- | --- |
+| `GET /api/v1/admin/entries` | `content:read` |
+| `GET /api/v1/admin/entries/{id}` | `content:read` |
+| `POST /api/v1/admin/entries` | `content:create` |
+| `PUT /api/v1/admin/entries/{id}` | `content:update` |
+| `DELETE /api/v1/admin/entries/{id}` | `content:delete` |
+| `GET /{id}/revisions`, `GET /{id}/revisions/{version}` | `content:read` |
+| `GET /{id}/relations`, `GET /{id}/references` | `content:read` |
+| `GET /{id}/translations` | `content:read` |
+| `POST /{id}/translations` | `content:create` |
+
+No permission catalog change was needed. Every handler carries `@PreAuthorize`, is in
+OpenAPI (asserted), and anonymous/insufficient-permission tests cover each group.
+
+**Tests added (20):** `EntryIT` (16), `FieldValueValidatorTest` (3), one extra
+`ContentModelMigrationIT` V4→V5 case. `AdminEndpointAuthorizationIT` now also asserts the
+entry controller is discovered, and `FlywayMigrationIT` asserts V5 plus the new tables.
+Existing Phase 1–4 tests are unchanged and green.
+
+**Migration verification.** A clean database migrates through V5 (`FlywayMigrationIT`); a
+V1+V2 database upgrades with identity data intact and a V4 database upgrades with a
+content type, field, schema version and component preserved (`ContentModelMigrationIT`).
+The real dev database was upgraded in place from V4 to V5: users 1, roles 4,
+permissions 91, grants 214, settings 1, probe content type v7/component v2 preserved, and
+`locales = en, fa-IR`. The probes were deleted afterwards; no production data was
+touched. The V4→V5 migration is additive, so no existing row is rewritten.
+
+**Query and transaction review.** List pages use one count + one page-id query + one
+`findAllById` batch (no per-row content-type load); relation/reference reads are single
+joins; reverse lookup is paged. Entry writes take the row lock first, then validate and
+write document, revision, relations and media in one transaction; the trigger-based
+rollback test proves no partial derived rows survive.
+
+### 13.1 Known limitations (Phase 5)
+
+1. **No publishing or public API.** `published_data` is reserved and untouched; status
+transitions, scheduling, publish/unpublish/archive and delivery remain Phase 7. Create and
+update accept only `Draft` and reject other status values.
+2. **Media existence is not checked.** `media_assets` does not exist yet. Phase 5 validates
+   reference shape and the field's configured media kinds; the FK, asset lookup and media
+   delete guard arrive with V6 without changing the entry API.
+3. **No PATCH/duplicate/revision restore.** The Phase 5 brief required CRUD, history and
+   lookups only; those operations are deferred rather than half-implemented.
+4. **Locale management is Phase 7.** Only `en` and `fa-IR` are seeded; there is no locale
+   CRUD or fallback delivery yet.
+5. **Revision retention is 50 per entry** and pruned in the write transaction; published
+   revisions are added in Phase 7 and must be exempted from pruning then.
+6. **Single-instance locking.** Correctness relies on PostgreSQL row locks; there is no
+   distributed lock, which matches the current single-instance deployment.
+7. **Component-data scan on delete** uses `jsonb_path_exists` without a dedicated index;
+   acceptable for current volumes and revisited if component deletion becomes hot.

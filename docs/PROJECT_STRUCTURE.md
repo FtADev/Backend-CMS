@@ -120,6 +120,14 @@ Each business module uses the same five internal packages, only the ones it need
 `domain`, `repository` and `mapper` are **module-private by convention**; only
 `service` (and `api` for its own controllers) may be referenced from another module.
 
+Phase 5 keeps that boundary for entries: `contenttype.service.EntrySchemaService` is the
+read-only bridge that returns `EntrySchemaSpec`/`EntryFieldSpec` records, so the entry
+module never imports content-type entities or repositories. `entry.service.EntryUsageAdapter`
+implements the Phase 4 `EntryUsagePort`; the content-type module depends only on the port.
+`entry/repository/EntryQueryRepository` owns the parameterized JSONB list query, and
+`entry/repository/EntryReferenceLookup` serves relation/reverse-lookup reads in single
+joins (no per-row schema loads).
+
 ---
 
 ## 3. Module responsibilities

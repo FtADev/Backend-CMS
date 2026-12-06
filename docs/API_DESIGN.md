@@ -168,7 +168,7 @@ updatedAt, legacy}`.
 ISO-8601 instants. `publicRead` is an additive, optional property on fields (the public
 delivery allowlist); it does not conflict with `FieldDef` and defaults to `true`.
 `legacy` is the frontend's `Record<string, string>` on both `Schema` and `FieldDef`: it is
-stored verbatim in the V4 JSONB columns, returned unchanged, included in every snapshot,
+stored verbatim in the schema JSONB columns, returned unchanged, included in every snapshot,
 and never interpreted by the backend. It is metadata, not structure: changing it does
 not bump the schema version and it is never silently dropped.
 
@@ -248,16 +248,20 @@ components are created bottom-up.
 
 | Method | Path | Permission | Notes |
 | --- | --- | --- | --- |
-| GET | `/` | `content:read` | `?type=<uid>&locale=&status=&search=&authorId=&page&size&sort=&filter[field][op]=value` |
-| GET | `/{id}` | `content:read` | `?locale=&includeUnmapped=false` |
-| POST | `/` | `content:create` | `CreateEntryRequest`; `translationOf` links a translation group |
-| PUT | `/{id}` | `content:update` | full replacement of editable fields; `If-Match`/`version` supported |
-| PATCH | `/{id}` | `content:update` | partial `data` merge (field-level patch, internal keys preserved) |
-| DELETE | `/{id}` | `content:delete` | `409` if published unless `?force=true` (`content:manage`) |
-| POST | `/{id}/duplicate` | `content:create` | copies data as a new draft |
-| GET | `/{id}/revisions` | `content:read` | `EntryRevisionResponse[]` |
-| POST | `/{id}/revisions/{version}/restore` | `content:update` | creates a new draft from the revision |
-| GET | `/{id}/references` | `content:read` | entries that relate to this one |
+| GET | `/` | `content:read` | `?type=<uid>&locale=&status=&search=&authorId=&slug=&page&size&sort=&filter[field][op]=value`; returns `PageResponse` at the root (`data`/`meta`) like the users list |
+| GET | `/{id}` | `content:read` | Full working document; unknown keys are always returned, including `__`-prefixed frontend keys |
+| POST | `/` | `content:create` | `CreateEntryRequest`; optional `translationGroupId` joins an existing group, otherwise a new group is created; status is always `Draft` |
+| PUT | `/{id}` | `content:update` | Full replacement of editable data; requires `version` in the body and accepts an agreeing `If-Match` |
+| DELETE | `/{id}` | `content:delete` | `409 CONFLICT` while another entry references it; relation and media rows cascade |
+| GET | `/{id}/revisions` | `content:read` | Immutable revision summaries, newest first |
+| GET | `/{id}/revisions/{version}` | `content:read` | One historical snapshot including schema version and data |
+| GET | `/{id}/relations` | `content:read` | Outgoing relations with target type/title/locale |
+| GET | `/{id}/references` | `content:read` | Reverse lookup: entries that relate to this one (paged) |
+| GET | `/{id}/translations` | `content:read` | Every locale version in the entry's translation group |
+| POST | `/{id}/translations` | `content:create` | Creates a new draft in the same group; one entry per locale |
+
+Phase 5 deliberately does not implement status transitions, `PATCH`, duplicate or revision
+restore. Those remain Phase 7/9 work. Entry writes never touch `published_data`.
 
 `EntryResponse` (mirrors the frontend `Entry` plus server metadata):
 
@@ -288,12 +292,55 @@ components are created bottom-up.
 
 Status values on the wire are the frontend's strings: `Draft`, `In Review`,
 `Scheduled`, `Published`, `Archived` (DB stores `DRAFT`… and the mapper converts).
+Phase 5 only creates `Draft`; sending any other status is `400 VALIDATION_FAILED` until
+the publishing workflow lands.
+
+### Entry data rules (Phase 5)
+
+- `data` is validated against the content type's current fields; unknown keys are
+  preserved verbatim (they are never dropped or normalised).
+- `title` is derived from the schema's `titleField` on every write; `slug` is derived
+  from the first `UID` field and is unique per type + locale when present.
+- `FieldValueValidator` covers all 22 frontend types: required/empty, text lengths,
+  number/decimal bounds and precision, dates, email/URL/colour, options,
+  multi-value configuration, relation existence and target type, components, dynamic
+  zones (depth ≤ 5) and media reference shape. Errors use
+  `422 ENTRY_VALIDATION_FAILED` with `error.fields[]` paths such as `data.title`.
+- The JSON document is capped by `cms.entries.max-data-bytes` (default `256KB`); an
+  oversized body answers `413 ENTRY_TOO_LARGE` before any row is written.
+- Each create/update writes an immutable `entry_versions` row with the entry data, the
+  content-type version and the author. Retention is the latest 50 revisions.
+- Updates use `version` (`409 CONCURRENT_MODIFICATION` when stale) and lock the entry
+  row, so relation, media and revision rows are replaced atomically with the document.
+
+### Localization groups
+
+Every entry has a `translationGroupId`. All locale versions of one document share it
+and `(translation_group_id, locale)` is unique. `POST /{id}/translations` adds a locale
+version; the frontend's slug-based matching is not used as the relationship. Locale
+values are validated against the `locales` table (Phase 5 seeds `en` and `fa-IR`).
+
+### Relations and media references
+
+Relation field values are validated against the configured target content type and
+cardinality, then mirrored into `entry_relations` in the same transaction. Reverse
+lookup reads that table. Deleting a referenced entry is `409`; deleting a source entry
+cascades its relation and media rows.
+
+Media field values are mirrored into `entry_media_refs` (asset UUID + item index) but
+**no asset existence or media-kind check is possible before Phase 6**; Phase 5 validates
+the reference shape (`{id, alt?}`) and `mediaTypes` configuration. Phase 6 adds the FK
+to `media_assets` and the real usage guard without changing the entry API.
 
 ### Entry filtering (admin)
 
 `filter[<fieldKey>][<op>]=<value>` with `op ∈ eq, ne, in, gt, gte, lt, lte, contains,
-exists`; only fields declared on the type; at most 10 clauses. Implemented with
-parameterized criteria/native JSONB access (`data ->> :key`), never string-built paths.
+exists`; only fields declared on the type; at most 10 clauses, `in` at most 50 values.
+Implemented with parameterized native JSONB access (`data ->> ?`), never string-built
+paths or identifiers. Numeric comparisons are guarded with `jsonb_typeof(...) = 'number'`.
+Filters require `?type=<uid>`; an unknown field/operator or non-numeric comparison operand
+answers `400 INVALID_FILTER`. Sort fields are allowlisted (`title`, `status`, `slug`,
+`createdAt`, `updatedAt`, `publishedAt`) with `id` as a deterministic tiebreaker.
 
 ---
 
@@ -375,6 +422,8 @@ Uploads respond `201` with `Location: /api/v1/admin/media/{id}`. Rejections:
 
 `LocaleResponse` matches the frontend `Locale` exactly:
 `{code, label, direction, fallback, enabled}` (`direction` is `"ltr"`/`"rtl"`).
+Phase 5 seeds `en` and `fa-IR` in the `locales` table so entries can validate their
+locale; the CRUD endpoints above remain Phase 7.
 
 ---
 
