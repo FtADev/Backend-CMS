@@ -18,6 +18,10 @@ cms:
     allowed-origins: http://localhost:3000
   storage:
     media-root: ${java.io.tmpdir}/cms-test-media
+  media:
+    cleanup:
+      # The cleanup suite calls cleanup explicitly; do not race it with the scheduler.
+      enabled: false
   security:
     jwt:
       secret: test-only-insecure-jwt-signing-secret-for-tests

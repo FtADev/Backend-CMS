@@ -26,8 +26,8 @@ spring:
       fail-on-unknown-properties: true
   servlet:
     multipart:
-      max-file-size: 25MB
-      max-request-size: 26MB
+      max-file-size: ${CMS_MULTIPART_MAX_FILE_SIZE:25MB}
+      max-request-size: ${CMS_MULTIPART_MAX_REQUEST_SIZE:26MB}
   lifecycle:
     timeout-per-shutdown-phase: 20s
 
@@ -71,6 +71,14 @@ cms:
     allowed-origins: ${CMS_CORS_ALLOWED_ORIGINS:}
   storage:
     media-root: ${MEDIA_ROOT:./.data/media}
+    public-base-url: ${CMS_MEDIA_PUBLIC_BASE_URL:/media}
+  media:
+    max-upload-mb: ${CMS_MEDIA_MAX_UPLOAD_MB:25}
+    cleanup:
+      enabled: ${CMS_MEDIA_CLEANUP_ENABLED:true}
+      staging-retention: ${CMS_MEDIA_STAGING_RETENTION:PT24H}
+      orphan-retention: ${CMS_MEDIA_ORPHAN_RETENTION:P7D}
+      interval-ms: ${CMS_MEDIA_CLEANUP_INTERVAL_MS:21600000}
   content:
     max-entry-bytes: ${CMS_MAX_ENTRY_BYTES:1048576}
   activity:

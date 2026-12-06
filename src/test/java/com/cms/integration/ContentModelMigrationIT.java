@@ -83,7 +83,7 @@ class ContentModelMigrationIT extends AbstractIntegrationTest {
                     "select version from " + schema
                             + ".flyway_schema_history where success and version is not null order by installed_rank",
                     String.class);
-            assertThat(applied).containsExactly("1", "2", "4", "5");
+            assertThat(applied).containsExactly("1", "2", "4", "5", "6");
 
             var alreadyCurrent = Flyway.configure()
                     .dataSource(Objects.requireNonNull(jdbcTemplate.getDataSource()))
@@ -93,7 +93,7 @@ class ContentModelMigrationIT extends AbstractIntegrationTest {
                     .load()
                     .migrate();
             assertThat(alreadyCurrent.migrationsExecuted)
-                    .as("an already-V5 database is a no-op")
+                    .as("an already-V6 database is a no-op")
                     .isZero();
         } finally {
             jdbcTemplate.execute("drop schema if exists " + schema + " cascade");
@@ -157,6 +157,84 @@ class ContentModelMigrationIT extends AbstractIntegrationTest {
             assertThat(jdbcTemplate.queryForObject(
                     "select count(*) from " + schema + ".entries", Integer.class)).isZero();
             assertThat(count(schema, "locales")).isEqualTo(2);
+        } finally {
+            jdbcTemplate.execute("drop schema if exists " + schema + " cascade");
+        }
+    }
+
+    @Test
+    void upgradesV5ToV6PreservingEntriesRevisionsAndRelationsAndValidatesTheMediaFk() {
+        String schema = "phase6_legacy_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        try {
+            Flyway.configure()
+                    .dataSource(Objects.requireNonNull(jdbcTemplate.getDataSource()))
+                    .schemas(schema).defaultSchema(schema)
+                    .locations("classpath:db/migration")
+                    .target(MigrationVersion.fromVersion("5"))
+                    .load().migrate();
+
+            jdbcTemplate.update("""
+                    insert into %s.content_types (uid, api_id, name, kind, version, title_field)
+                    values ('legacy-posts', 'legacy-posts', 'Legacy posts', 'COLLECTION', 2, 'title')
+                    """.formatted(schema));
+            UUID typeId = jdbcTemplate.queryForObject(
+                    "select id from " + schema + ".content_types where uid = 'legacy-posts'", UUID.class);
+            UUID source = UUID.randomUUID();
+            UUID target = UUID.randomUUID();
+            UUID group = UUID.randomUUID();
+            jdbcTemplate.update("""
+                    insert into %s.entries (id, content_type_id, translation_group_id, locale,
+                                            slug, title, status, data)
+                    values (?, ?, ?, 'en', 'source', 'Source', 'DRAFT', '{"title":"Source"}'::jsonb)
+                    """.formatted(schema), source, typeId, group);
+            jdbcTemplate.update("""
+                    insert into %s.entries (id, content_type_id, translation_group_id, locale,
+                                            slug, title, status, data)
+                    values (?, ?, ?, 'fa-IR', 'target', 'Target', 'DRAFT', '{"title":"Target"}'::jsonb)
+                    """.formatted(schema), target, typeId, UUID.randomUUID());
+            jdbcTemplate.update("""
+                    insert into %s.entry_versions (entry_id, version, schema_version, data, status)
+                    values (?, 1, 2, '{"title":"Source"}'::jsonb, 'DRAFT')
+                    """.formatted(schema), source);
+            jdbcTemplate.update("""
+                    insert into %s.entry_relations
+                        (source_entry_id, field_key, target_entry_id, position, target_type_uid)
+                    values (?, 'related', ?, 0, 'legacy-posts')
+                    """.formatted(schema), source, target);
+
+            Flyway.configure()
+                    .dataSource(Objects.requireNonNull(jdbcTemplate.getDataSource()))
+                    .schemas(schema).defaultSchema(schema)
+                    .locations("classpath:db/migration")
+                    .load().migrate();
+
+            assertThat(count(schema, "entries")).isEqualTo(2);
+            assertThat(count(schema, "entry_versions")).isEqualTo(1);
+            assertThat(count(schema, "entry_relations")).isEqualTo(1);
+            assertThat(count(schema, "media_assets")).isZero();
+            assertThat(jdbcTemplate.queryForObject(
+                    "select title from " + schema + ".entries where id = ?", String.class, source))
+                    .isEqualTo("Source");
+
+            UUID asset = UUID.randomUUID();
+            jdbcTemplate.update("""
+                    insert into %s.media_assets
+                        (id, original_filename, storage_filename, relative_path, size_bytes,
+                         mime_type, media_type, visibility, checksum_sha256)
+                    values (?, 'x.png', ?, ?, 3, 'image/png', 'IMAGE', 'PRIVATE', ?)
+                    """.formatted(schema), asset, asset + ".png", "private/2026/01/" + asset + ".png",
+                    "a".repeat(64));
+            jdbcTemplate.update("""
+                    insert into %s.entry_media_refs (entry_id, field_key, asset_id, item_index, json_path)
+                    values (?, 'cover', ?, 0, '/cover')
+                    """.formatted(schema), source, asset);
+            Boolean validated = jdbcTemplate.queryForObject("""
+                    select convalidated from pg_constraint
+                     where conname = 'fk_entry_media_refs_asset'
+                       and conrelid = ?::regclass
+                    """, Boolean.class, schema + ".entry_media_refs");
+            assertThat(validated).isTrue();
+            assertThat(count(schema, "entry_media_refs")).isEqualTo(1);
         } finally {
             jdbcTemplate.execute("drop schema if exists " + schema + " cascade");
         }

@@ -222,10 +222,15 @@ indexes on `target_entry_id` (reverse lookups) and `field_key`. A FK to
 `on delete restrict` for the target (a referenced published entry cannot be deleted).
 
 **`entry_media_refs`** — `entry_id`, `field_key`, `asset_id`, `item_index int`,
-PK `(entry_id, field_key, item_index)`, index on `asset_id`. Derived on every entry save.
-Phase 5 intentionally has **no FK to `media_assets`** because that table arrives in V6;
-Phase 6 adds the FK non-destructively (`ADD CONSTRAINT ... NOT VALID` then `VALIDATE`)
-and the media delete guard.
+`json_path varchar(500) not null default ''` (JSON Pointer into `entries.data`),
+PK `(entry_id, field_key, item_index)`, index on `asset_id`, and
+`idx_entry_media_refs_asset_path (asset_id, entry_id)`. Derived on every entry save.
+V6 adds the real FK `asset_id → media_assets(id) ON DELETE RESTRICT` only after an
+orphan precheck; the constraint is added `NOT VALID` and then `VALIDATE`d. A V5 database
+with orphan references fails V6 loudly rather than silently deleting or rewriting rows.
+Forced draft cleanup removes the exact JSON pointer and re-derives every remaining media
+row for that entry so array indexes stay accurate; immutable `entry_versions` snapshots
+are never changed.
 
 ### 3.3 Media
 
@@ -233,15 +238,19 @@ and the media delete guard.
 
 `id uuid PK`, `original_filename varchar(255)`, `storage_filename varchar(80) not null
 unique` (uuid.ext), `relative_path varchar(300) not null unique`
-(`2026/01/uuid.jpg`), `size_bytes bigint not null`, `mime_type varchar(120) not null`,
+(`public/2026/12/uuid.jpg` or `private/2026/12/uuid.jpg`), `size_bytes bigint not null`, `mime_type varchar(120) not null`,
 `media_type varchar(16) not null` (`IMAGE`, `DOCUMENT`, `VIDEO`, `AUDIO`),
 `visibility varchar(8) not null default 'PRIVATE'` (public serving is explicit opt-in), `alt varchar(500)`,
-`caption text`, `description text`, `checksum_sha256 char(64)`, `width int`,
+`caption text`, `description text`, `checksum_sha256 varchar(64)` (lowercase hex SHA-256), `width int`,
 `height int`, `uploaded_by uuid FK`, `created_at`, `updated_at`,
 `deleted_at timestamptz` (soft delete, file removed only after the guard passes).
 
 Indexes: `idx_media_type_created (media_type, created_at desc)`,
-`idx_media_visibility (visibility)`, `idx_media_checksum (checksum_sha256)`.
+`idx_media_visibility_created (visibility, created_at desc)`,
+`idx_media_checksum (checksum_sha256)`, and a partial
+`idx_media_active_created (created_at desc) where deleted_at is null`.
+`relative_path` is relative to `MEDIA_ROOT` and never absolute; bytes are never stored
+in PostgreSQL.
 
 No column ever stores bytes or an absolute filesystem path.
 

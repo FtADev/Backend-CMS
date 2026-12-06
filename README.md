@@ -88,13 +88,27 @@ variables (IDE run configuration, shell export, or your deployment platform) —
 | `CMS_JWT_SECRET` | prod | HS256 signing key, at least 32 bytes. Dev/test use an explicitly insecure value; prod has none. |
 | `CMS_CORS_ALLOWED_ORIGINS` | prod | Comma-separated exact origins (`http://localhost:3000` in dev) |
 | `CMS_ENTRIES_MAX_DATA_BYTES` | no | Maximum JSON size of one entry's `data` (default `256KB`); oversized writes answer `413 ENTRY_TOO_LARGE` |
-| `MEDIA_ROOT` | no | Absolute media directory outside the repository |
+| `MEDIA_ROOT` | prod recommended | Absolute media directory outside the repository (bucket root; public/private subtrees are created) |
+| `CMS_MEDIA_PUBLIC_BASE_URL` | no | Public media base for response URLs (default `/media`) |
+| `CMS_MEDIA_MAX_UPLOAD_MB` | no | Fallback upload limit if `settings.max_upload_mb` cannot be read (default `25`) |
+| `CMS_MEDIA_CLEANUP_ENABLED` | no | Enable scheduled staging/orphan cleanup (default `true`) |
+| `CMS_MEDIA_STAGING_RETENTION` / `CMS_MEDIA_ORPHAN_RETENTION` | no | Cleanup age thresholds (defaults `PT24H` / `P7D`) |
+| `CMS_MULTIPART_MAX_FILE_SIZE` / `CMS_MULTIPART_MAX_REQUEST_SIZE` | no | Servlet outer limits (defaults `25MB` / `26MB`) |
 | `CMS_BOOTSTRAP_ADMIN_EMAIL` / `CMS_BOOTSTRAP_ADMIN_PASSWORD` | first run | Creates the first super-admin while `users` is empty |
 | `PGADMIN_DEFAULT_EMAIL` / `PGADMIN_DEFAULT_PASSWORD` | no | Development pgAdmin login |
 | `PGADMIN_PORT` | no | Host port for pgAdmin (default `5050`) |
 
 Production configuration contains no development credentials; missing required values
 fail startup rather than falling back.
+
+### Media storage
+
+Media metadata is in PostgreSQL; bytes are under `MEDIA_ROOT` in separate `public/` and
+`private/yyyy/MM/` trees. Uploads default to Private and private bytes are available only
+through the authenticated content endpoint. Public files are served from
+`MEDIA_ROOT/public`; the Nginx reference is `deploy/nginx/forma.conf`. See
+[docs/MEDIA.md](docs/MEDIA.md) for Windows/Linux paths, permissions, supported types,
+backup, cleanup and recovery. Do not commit `.data/media`, uploaded test files or logs.
 
 ---
 

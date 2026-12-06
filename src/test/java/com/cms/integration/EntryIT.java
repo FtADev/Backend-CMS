@@ -88,6 +88,27 @@ class EntryIT extends AbstractEntryIT {
     }
 
     @Test
+    void rejectsMediaWhoseActualKindIsNotAllowedByTheField() throws Exception {
+        Session admin = superAdmin();
+        String authors = createAuthors(admin);
+        String type = createArticles(admin, authors);
+        UUID document = createMediaAsset("DOCUMENT", "application/pdf", "pdf", null, null);
+
+        mockMvc.perform(authedWrite(post("/api/v1/admin/entries"), admin,
+                        entryPayload(type, "en", Map.of(
+                                "title", "Wrong media kind",
+                                "slug", "wrong-media-kind",
+                                "cover", Map.of("id", document.toString())))))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error.fields[0].path").value("data.cover.id"))
+                .andExpect(jsonPath("$.error.fields[0].code").value("MEDIA_TYPE_NOT_ALLOWED"));
+
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from entries where slug = 'wrong-media-kind'", Integer.class))
+                .isZero();
+    }
+
+    @Test
     void roundTripsEveryFrontendFieldTypeIncludingPersianValues() throws Exception {
         Session admin = superAdmin();
         String authors = createAuthors(admin);
@@ -97,7 +118,8 @@ class EntryIT extends AbstractEntryIT {
                 field("note", "Note", "Textarea")));
         String type = createAllTypesSchema(admin, authors, component);
         UUID authorId = createAuthor(admin, authors, "نویسنده نمونه");
-        UUID asset = UUID.randomUUID();
+        UUID asset = createMediaAsset();
+        UUID galleryAsset = createMediaAsset();
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("title", "راهنمای طراحی مدرن");
@@ -116,7 +138,7 @@ class EntryIT extends AbstractEntryIT {
         data.put("level", "Pro");
         data.put("channels", List.of("Web"));
         data.put("cover", Map.of("id", asset.toString(), "alt", "تصویر جلد"));
-        data.put("gallery", List.of(Map.of("id", UUID.randomUUID().toString())));
+        data.put("gallery", List.of(Map.of("id", galleryAsset.toString())));
         data.put("author", Map.of("id", authorId.toString(), "label", "نویسنده"));
         data.put("meta", Map.of("nested", Map.of("score", 98), "flags", List.of("a", "b")));
         data.put("slug", "modern-design-fa");
@@ -277,7 +299,7 @@ class EntryIT extends AbstractEntryIT {
         String authors = createAuthors(admin);
         String type = createArticles(admin, authors);
         UUID a = createEntry(admin, type, Map.of("title", "Alpha", "slug", "alpha",
-                "body", "first", "gallery", List.of(Map.of("id", UUID.randomUUID().toString()))));
+                "body", "first", "gallery", List.of(Map.of("id", createMediaAsset().toString()))));
         UUID b = createEntry(admin, type, Map.of("title", "Beta", "slug", "beta",
                 "body", "second"));
         UUID c = createEntry(admin, type, Map.of("title", "Gamma", "slug", "gamma",
@@ -391,14 +413,15 @@ class EntryIT extends AbstractEntryIT {
         String type = createArticles(admin, authors);
         UUID first = createAuthor(admin, authors, "First");
         UUID second = createAuthor(admin, authors, "Second");
-        UUID asset = UUID.randomUUID();
+        UUID asset = createMediaAsset();
+        UUID galleryAsset = createMediaAsset();
 
         UUID article = createEntry(admin, type, Map.of(
                 "title", "Related",
                 "slug", "related",
                 "author", List.of(Map.of("id", first.toString())),
                 "cover", Map.of("id", asset.toString()),
-                "gallery", List.of(Map.of("id", UUID.randomUUID().toString()))));
+                "gallery", List.of(Map.of("id", galleryAsset.toString()))));
 
         mockMvc.perform(authed(get("/api/v1/admin/entries/" + article + "/relations"), admin))
                 .andExpect(status().isOk())
@@ -575,14 +598,14 @@ class EntryIT extends AbstractEntryIT {
         String authors = createAuthors(admin);
         String type = createArticles(admin, authors);
         UUID author = createAuthor(admin, authors, "Rollback author");
-        UUID asset = UUID.randomUUID();
+        UUID asset = createMediaAsset();
         UUID id = createEntry(admin, type, Map.of(
                 "title", "Stable",
                 "slug", "stable",
                 "author", List.of(Map.of("id", author.toString())),
                 "cover", Map.of("id", asset.toString())));
 
-        UUID rejectedAsset = UUID.randomUUID();
+        UUID rejectedAsset = createMediaAsset();
         jdbcTemplate.execute("""
                 create or replace function reject_entry_media() returns trigger as $$
                 begin

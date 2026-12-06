@@ -327,10 +327,11 @@ cardinality, then mirrored into `entry_relations` in the same transaction. Rever
 lookup reads that table. Deleting a referenced entry is `409`; deleting a source entry
 cascades its relation and media rows.
 
-Media field values are mirrored into `entry_media_refs` (asset UUID + item index) but
-**no asset existence or media-kind check is possible before Phase 6**; Phase 5 validates
-the reference shape (`{id, alt?}`) and `mediaTypes` configuration. Phase 6 adds the FK
-to `media_assets` and the real usage guard without changing the entry API.
+Media field values are mirrored into `entry_media_refs` (asset UUID + item index). The
+reference shape (`{id, alt?}`) and `mediaTypes` configuration are validated first; entry
+writes then lock and check the real `media_assets` row, rejecting missing/soft-deleted
+assets (`MEDIA_ASSET_NOT_FOUND`) and actual-kind mismatches (`MEDIA_TYPE_NOT_ALLOWED`)
+with `422 ENTRY_VALIDATION_FAILED`. `V6` adds the FK and does not change the entry API.
 
 ### Entry filtering (admin)
 
@@ -407,7 +408,25 @@ built from `cms.storage.public-base-url`; absolute filesystem paths are never re
 `type` is the frontend's `MediaKind` string (`Image|Document|Video|Audio`).
 
 Uploads respond `201` with `Location: /api/v1/admin/media/{id}`. Rejections:
-`413 PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE` (extension/magic mismatch).
+`413 PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE` (extension/magic mismatch),
+`400 VALIDATION_FAILED` (empty file, unsupported metadata). The effective size limit is
+the workspace `maxUploadMb` setting with `cms.media.max-upload-mb` as fallback, under the
+servlet multipart outer limit. The exact supported extension/MIME matrix and filesystem
+layout are in [MEDIA.md](MEDIA.md).
+
+`PATCH` is partial: absent fields are unchanged, `null`/blank clears alt/caption/
+description, and changing `visibility` moves the file between the private and public
+subtrees before the response is returned. `DELETE` answers `409 MEDIA_IN_USE` for any
+draft reference; `?force=true` additionally requires `media:manage`, removes only draft
+JSON pointers and derived rows, and never changes immutable revisions. Published
+references (including `published_data`) always block.
+
+`GET /{id}/content` streams with `Accept-Ranges: bytes`, `X-Content-Type-Options:
+nosniff`, a safe `Content-Disposition`, and answers `206`/`416` for a single range or an
+invalid range. Private assets are never mapped to Nginx; only public assets have a
+`url`. The list endpoint accepts `mediaType` (and the `type` alias) plus `from`/`to`
+ISO-8601 instants, paging, search and an allowlisted sort (`name`, `createdAt`,
+`updatedAt`, `sizeBytes`, `type`, `visibility`).
 
 ---
 

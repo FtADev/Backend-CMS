@@ -31,6 +31,7 @@ import com.cms.entry.repository.EntryRelationRepository;
 import com.cms.entry.repository.EntryRepository;
 import com.cms.entry.repository.EntryVersionRepository;
 import com.cms.entry.repository.LocaleRepository;
+import com.cms.media.service.MediaReferencePort;
 import com.cms.security.service.Authorities.CurrentUser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -53,8 +54,9 @@ import java.util.stream.Collectors;
 
 /**
  * Entry writes are one transaction: the working JSONB document, its revision, relation
- * rows and media rows either all commit or all roll back. Writes lock the entry row first
- * so revision numbers and derived rows are computed against a stable version.
+ * rows and media rows either all commit or all roll back. Writes take media advisory
+ * locks first (in UUID order), then the entry row lock, so media deletion and forced
+ * cleanup cannot race a new reference into a committed dangling state.
  */
 @Service
 public class EntryService {
@@ -80,6 +82,7 @@ public class EntryService {
     private final EntryMapper mapper;
     private final ObjectMapper objectMapper;
     private final EntryProperties properties;
+    private final MediaReferencePort mediaReferences;
 
     public EntryService(EntryRepository entries,
                         EntryVersionRepository versions,
@@ -92,7 +95,8 @@ public class EntryService {
                         EntryFilterParser filterParser,
                         EntryMapper mapper,
                         ObjectMapper objectMapper,
-                        EntryProperties properties) {
+                        EntryProperties properties,
+                        MediaReferencePort mediaReferences) {
         this.entries = entries;
         this.versions = versions;
         this.relationRows = relationRows;
@@ -105,6 +109,7 @@ public class EntryService {
         this.mapper = mapper;
         this.objectMapper = objectMapper;
         this.properties = properties;
+        this.mediaReferences = mediaReferences;
     }
 
     @Transactional(readOnly = true)
@@ -171,6 +176,7 @@ public class EntryService {
         JsonNode data = normalizeData(request.data());
         checkSize(data);
         FieldValueValidator.ValidationOutcome outcome = validate(schema, data);
+        lockAndValidateMedia(outcome.mediaRefs());
 
         UUID groupId = request.translationGroupId() == null
                 ? UUID.randomUUID() : request.translationGroupId();
@@ -200,15 +206,21 @@ public class EntryService {
     @Transactional
     public EntryResponse update(UUID id, UpdateEntryRequest request, String ifMatch,
                                 CurrentUser actor) {
-        Entry entry = entries.findForUpdate(id)
+        // Read the schema without managing the entry, then take media advisory locks
+        // before the entry row lock. Media deletion uses the same order.
+        UUID contentTypeId = entries.findContentTypeIdById(id)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Entry was not found."));
-        EntrySchemaSpec schema = schemas.requireEntrySchema(entry.getContentTypeId());
-        requireMatchingVersion(entry, request.version(), ifMatch);
+        EntrySchemaSpec schema = schemas.requireEntrySchema(contentTypeId);
         requireDraftStatus(request.status());
 
         JsonNode data = normalizeData(request.data());
         checkSize(data);
         FieldValueValidator.ValidationOutcome outcome = validate(schema, data);
+        lockAndValidateMedia(outcome.mediaRefs());
+
+        Entry entry = entries.findForUpdate(id)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Entry was not found."));
+        requireMatchingVersion(entry, request.version(), ifMatch);
 
         entry.replaceContent(title(schema, data, request.title()),
                 slug(schema, data, null), data, actor.id());
@@ -297,6 +309,7 @@ public class EntryService {
         JsonNode data = normalizeData(request.data());
         checkSize(data);
         FieldValueValidator.ValidationOutcome outcome = validate(schema, data);
+        lockAndValidateMedia(outcome.mediaRefs());
         Entry translation = new Entry(UUID.randomUUID(), schema.id(),
                 parent.getTranslationGroupId(), request.locale(),
                 title(schema, data, request.title()), slug(schema, data, request.slug()),
@@ -336,6 +349,51 @@ public class EntryService {
 
     private FieldValueValidator.ValidationOutcome validate(EntrySchemaSpec schema, JsonNode data) {
         return validator.validate(schema, data, schemas.componentSchemas());
+    }
+
+    private String mediaFieldPath(MediaReferencePort.AssetReference reference) {
+        String path = reference.jsonPath();
+        if (path == null || path.isBlank()) {
+            return "data." + reference.fieldKey() + ".id";
+        }
+        StringBuilder builder = new StringBuilder("data");
+        for (String segment : path.split("/")) {
+            if (segment.isBlank()) {
+                continue;
+            }
+            String decoded = segment.replace("~1", "/").replace("~0", "~");
+            if (decoded.matches("\\d+")) {
+                builder.append('[').append(decoded).append(']');
+            } else {
+                builder.append('.').append(decoded);
+            }
+        }
+        return builder.append(".id").toString();
+    }
+
+    private void lockAndValidateMedia(List<MediaReference> references) {
+        if (references.isEmpty()) {
+            return;
+        }
+        List<MediaReferencePort.AssetReference> assets = references.stream()
+                .map(reference -> new MediaReferencePort.AssetReference(
+                        reference.assetId(), reference.fieldKey(), reference.jsonPath(),
+                        reference.allowedKinds()))
+                .toList();
+        List<MediaReferencePort.InvalidReference> invalid =
+                mediaReferences.lockAndValidate(assets);
+        if (!invalid.isEmpty()) {
+            List<FieldError> errors = invalid.stream()
+                    .map(rejected -> new FieldError(mediaFieldPath(rejected.reference()),
+                            rejected.errorCode(),
+                            "MEDIA_TYPE_NOT_ALLOWED".equals(rejected.errorCode())
+                                    ? "Media asset " + rejected.reference().assetId()
+                                    + " is not an allowed media type for this field."
+                                    : "Media asset " + rejected.reference().assetId() + " was not found."))
+                    .toList();
+            throw new ApiException(ErrorCode.ENTRY_VALIDATION_FAILED,
+                    "Entry data is invalid.", errors);
+        }
     }
 
     private void checkSize(JsonNode data) {

@@ -38,10 +38,12 @@ public class EntryRelationRepository {
         jdbc.update("delete from entry_media_refs where entry_id = ?", entryId);
         for (MediaReference media : mediaRefs) {
             jdbc.update("""
-                            insert into entry_media_refs (entry_id, field_key, asset_id, item_index)
-                            values (?, ?, ?, ?)
+                            insert into entry_media_refs
+                                (entry_id, field_key, asset_id, item_index, json_path)
+                            values (?, ?, ?, ?, ?)
                             """,
-                    entryId, media.fieldKey(), media.assetId(), media.itemIndex());
+                    entryId, media.fieldKey(), media.assetId(), media.itemIndex(),
+                    media.jsonPath());
         }
     }
 

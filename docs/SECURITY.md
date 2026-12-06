@@ -431,42 +431,55 @@ is 404.
 
 ## 13. File upload security
 
-- Multipart limits: `spring.servlet.multipart.max-file-size=20MB`,
-  `max-request-size=25MB`, plus the configured `cms.storage.max-upload-bytes` check in
-  the service (so a settings change is enforced even if the container limit is higher).
-- Accepted types (allowlist, both extension and magic bytes must agree):
-  `jpg/jpeg`, `png`, `webp`, `gif`, `pdf`, `mp4`, `webm`, `mp3`, `wav`. SVG is
-  **rejected by default** (`cms.storage.allow-svg=false`) because of script execution;
-  if enabled, it is served with `Content-Disposition: attachment`, `nosniff`, and is
-  never inlined.
+- Multipart limits: `spring.servlet.multipart.max-file-size=25MB`,
+  `max-request-size=26MB` (configurable), plus the effective upload limit from the
+  `settings.max_upload_mb` workspace setting, falling back to
+  `cms.media.max-upload-mb` (default 25MB). The service checks the declared size before
+  staging and counts bytes while streaming, so a higher container limit does not bypass
+  the setting. Oversize → `413 PAYLOAD_TOO_LARGE`; no row or final file is left behind.
+- Accepted types (allowlist; extension, magic bytes and a supplied MIME type must agree):
+  `jpg/jpeg`, `png`, `webp`, `gif`, `pdf`, `docx`, `xlsx`, `pptx`, `txt`, `csv`, `mp4`,
+  `webm`, `m4a`, `mp3`, `wav`. SVG, HTML, XML, generic ZIP/archives, macro-enabled Office
+  files and executables are rejected. The exact matrix is in [MEDIA.md](MEDIA.md).
 - Magic-byte verification is implemented in `media.FileTypeDetector` (no external
   dependency): the detected type must equal the declared MIME type family and the
-  extension's type. Mismatch → `415 UNSUPPORTED_MEDIA_TYPE`.
-- Filenames: the client filename is stored as metadata only, JSON-escaped, truncated to
-  255 chars, with control characters stripped. The stored name is
+  extension's type. Mismatch or an ambiguous/truncated file →
+  `415 UNSUPPORTED_MEDIA_TYPE`. Empty → `400 VALIDATION_FAILED`.
+- Filenames: the client filename is stored as metadata only, sanitized and truncated to
+  255 chars; it is never used for storage. The stored name is
   `UUID.randomUUID() + "." + canonicalExtension`.
-- Path: `<media-root>/<yyyy>/<MM>/<uuid>.<ext>`. The root is absolute-ized and
-  normalized at startup. Every write verifies
-  `resolved.normalize().startsWith(root.normalize())`.
-- No symlinks: target directories are created with `Files.createDirectories`; a symlink
-  in the path is rejected. Files are created with `CREATE_NEW` (never overwrite).
-- Files are written to a temp file inside the root and atomically moved; orphan cleanup
-  on metadata failure.
-- Permissions: files readable by the service user and the web server group only.
-  Uploaded files are never executed and the upload directory is not inside the static
-  classpath.
+- Path: `MEDIA_ROOT/{public|private}/yyyy/MM/<uuid>.<ext>`. The root is absolute-ized and
+  normalized at startup. Every resolved path is checked against the real root; traversal,
+  absolute paths, Windows drive paths and symlink escapes are rejected. Directories are
+  created through the storage boundary; files are moved into a fresh UUID path (never
+  overwritten).
+- Files are written to a `.staging` temp file inside the root and atomically moved where
+  supported. A database failure removes the new file; a replacement removes the old file
+  only after commit; the remaining crash window is documented in MEDIA.md.
+- Permissions: files readable by the service user and the web-server group only. Uploaded
+  files are never executed and the upload directory is not on the static classpath.
 - **Visibility defaults to `PRIVATE` for every upload.** Private files are stored under
-  `<media-root>/private/<yyyy>/<MM>/`, are **not** mapped in Nginx, and are streamed
-  only by `GET /api/v1/admin/media/{id}/content` after a `media:read` check.
-- An asset is served publicly only when the uploader explicitly sets
-  `visibility = PUBLIC`; public files are stored under `<media-root>/public/<yyyy>/<MM>/`
-  and served by Nginx with `X-Content-Type-Options: nosniff`,
-  `Content-Disposition: inline` only for the raster/PDF/video/audio set, directory
-  listing off, and dotfiles denied. `url` is returned only for public assets.
-- Deletion: allowed only when no published entry references the asset. Referencing
-  drafts produce a `409 MEDIA_IN_USE` with the referencing entry ids unless
-  `?force=true` and the caller has `media:manage` (forced delete removes the reference
-  from drafts in the same transaction and records it in the activity log).
+  `<media-root>/private/yyyy/MM/`, are **not** mapped in Nginx, and are streamed only by
+  `GET /api/v1/admin/media/{id}/content` after a `media:read` check. That endpoint sends
+  `X-Content-Type-Options: nosniff`, a safe `Content-Disposition`, and supports single
+  `Range` requests (`206`/`416`, `Accept-Ranges: bytes`).
+- An asset is served publicly only when the caller explicitly sets `visibility = PUBLIC`;
+  changing visibility moves the file before the public URL is returned. Public files live
+  under `<media-root>/public/yyyy/MM/` and are served by Nginx with `nosniff`,
+  `Content-Disposition: inline` only for the raster/PDF/video/audio set, directory listing
+  off, dotfiles denied, and no private alias. `url` is returned only for public assets.
+- Deletion: allowed only when no published entry references the asset (including
+  `published_data`). Referencing drafts produce `409 MEDIA_IN_USE` with the referencing
+  entry ids unless `?force=true` and the caller has `media:manage`. Forced cleanup removes
+  only draft JSON pointers and their derived rows in the same transaction, preserves
+  immutable revisions, and is emitted to the security/audit logger (persistent activity
+  logging is Phase 8). A concurrent entry reference and media deletion take PostgreSQL
+  transaction advisory locks in the same UUID order, so a dangling reference cannot be
+  committed.
+- Entry writes lock the referenced `media_assets` rows and reject missing/soft-deleted
+  assets and assets whose actual `MediaKind` is outside the field's `mediaTypes`
+  (`422 ENTRY_VALIDATION_FAILED`, `MEDIA_ASSET_NOT_FOUND` / `MEDIA_TYPE_NOT_ALLOWED`).
+  Client-supplied MIME/kind strings are not an authorization decision.
 
 ### 13.1 Rich text content and the delivery boundary
 

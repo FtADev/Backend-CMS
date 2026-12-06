@@ -21,6 +21,9 @@ public interface EntryRepository extends JpaRepository<Entry, UUID> {
     @Query("select e from Entry e where e.id = :id")
     Optional<Entry> findForUpdate(@Param("id") UUID id);
 
+    @Query("select e.contentTypeId from Entry e where e.id = :id")
+    Optional<UUID> findContentTypeIdById(@Param("id") UUID id);
+
     Optional<Entry> findFirstByTranslationGroupId(UUID translationGroupId);
 
     List<Entry> findByTranslationGroupIdOrderByLocaleAsc(UUID translationGroupId);

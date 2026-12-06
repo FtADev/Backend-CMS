@@ -278,7 +278,8 @@ public class FieldValueValidator {
             context.error(path + ".mimeType", "INVALID_MEDIA_TYPE",
                     field.name() + " does not accept media type " + mime.textValue() + ".");
         }
-        context.mediaRefs.add(new MediaReference(field.key(), UUID.fromString(id.textValue()), index));
+        context.mediaRefs.add(new MediaReference(field.key(), UUID.fromString(id.textValue()),
+                index, jsonPointer(path), field.mediaTypes()));
     }
 
     private void validateRelation(EntryFieldSpec field, JsonNode value, String path, Context context) {
@@ -418,6 +419,11 @@ public class FieldValueValidator {
         if (!context.errors.isEmpty()) {
             context.relations.clear();
         }
+    }
+
+    private String jsonPointer(String path) {
+        String relative = path.startsWith("data") ? path.substring(4) : path;
+        return relative.replaceAll("\\[(\\d+)]", "/$1").replace('.', '/');
     }
 
     private boolean isHttpUrl(String value) {

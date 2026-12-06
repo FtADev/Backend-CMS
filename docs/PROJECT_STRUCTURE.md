@@ -128,6 +128,14 @@ implements the Phase 4 `EntryUsagePort`; the content-type module depends only on
 `entry/repository/EntryReferenceLookup` serves relation/reverse-lookup reads in single
 joins (no per-row schema loads).
 
+Phase 6 keeps media and entry independent at the repository level:
+`media.service.MediaReferencePort` is implemented by `MediaReferenceGuard` and called by
+entry writes to lock and validate asset ids; `media.service.MediaUsagePort` is
+implemented by `entry.service.EntryMediaUsageAdapter` and called by media deletion. Media
+never imports entry entities/repositories, and entry never imports media repositories.
+`LocalFileStorage` is the only filesystem boundary; controllers and JPA entities never
+see absolute paths or bytes.
+
 ---
 
 ## 3. Module responsibilities

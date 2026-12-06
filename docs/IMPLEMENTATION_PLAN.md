@@ -167,6 +167,8 @@ against mocks.
 
 **Depends on:** Phase 5 (reference guard).
 
+**Status: complete** — implementation report in §14.
+
 **Deliverables**
 - `media/`: `FileStorage` (root from config, date dirs, UUID names, atomic move,
   containment checks), `FileTypeDetector` (magic bytes), upload/read/update/delete,
@@ -679,3 +681,92 @@ update accept only `Draft` and reject other status values.
    distributed lock, which matches the current single-instance deployment.
 7. **Component-data scan on delete** uses `jsonb_path_exists` without a dedicated index;
    acceptable for current volumes and revisited if component deletion becomes hot.
+
+---
+
+## 14. Phase 6 report (2026-12-06)
+
+**Status: complete — awaiting review.** `./mvnw -B verify` → **BUILD SUCCESS**, **209 tests**
+(40 unit + 169 Testcontainers integration), 0 failures, 0 errors, 0 skipped.
+
+| Deliverable | Result |
+| --- | --- |
+| `media/` module | Done — `api`, `dto`, `domain`, `repository`, `service`, `mapper`; no media repository is injected into another module |
+| `V6__media.sql` | Done — append-only; `media_assets` with UUID PK, original/storage names, unique relative path, size, MIME, kind, visibility, metadata, SHA-256, dimensions, uploader, timestamps, soft delete and the required indexes; V1–V5 untouched |
+| Phase 5 FK integration | Done — `entry_media_refs.json_path` added with a safe empty default; orphan check runs before `fk_entry_media_refs_asset` is added `NOT VALID`, then validated; `ON DELETE RESTRICT`; orphans fail V6 loudly |
+| `FileStorage` / `LocalFileStorage` | Done — absolute configured root, `public/`+`private/` `yyyy/MM`, UUID filenames, `.staging`, containment/normalization checks, symlink rejection, atomic move with a documented fallback, compensation on failure |
+| `FileTypeDetector` | Done — magic bytes, extension/MIME cross-check, explicit allowlist, image dimensions, OOXML ZIP inspection, UTF-8 text safety, empty/truncated/active-content rejection |
+| Upload / replace | Done — servlet outer limit + `settings.max_upload_mb` (fallback `cms.media.max-upload-mb`), streaming SHA-256 and byte counting, pre-buffer size check, staged final move, DB/FS compensation, replacement keeps the asset id and removes the old file only after commit |
+| Metadata and listing | Done — partial `PATCH` (alt/caption/description/visibility), search, kind/visibility/date filters, 1-based paging with totals, allowlisted sort + stable id tiebreaker, all values bound |
+| Streaming and public access | Done — authenticated `/content` with full and `Range` responses, `206`/`Content-Range`, `Accept-Ranges`, `416`, safe disposition/type and `nosniff`; public files are the only static subtree; public URLs are origin-relative or configured base |
+| Usage/deletion guards | Done — draft refs block ordinary deletion, `?force=true` requires `media:manage`, published refs always block, forced cleanup removes draft JSONB pointers and derived rows in the same transaction and preserves `entry_versions`; `409 MEDIA_IN_USE` lists referencing entries; security/audit logger event emitted |
+| Media-kind guard | Done — entry writes now compare each reference with the asset's actual `MediaKind` and the field's `mediaTypes`; mismatch is `422 ENTRY_VALIDATION_FAILED` with `MEDIA_TYPE_NOT_ALLOWED` |
+| Concurrency | Done — PostgreSQL transaction advisory locks keyed by asset UUID, sorted acquisition before entry rows; deletion locks advisory first, then the media row; a concurrent reference attempt waits and cannot commit a dangling reference |
+| Cleanup | Done — bounded to `public/`, `private/` and `.staging`; configurable staging/orphan ages; never deletes assets merely because no entry references them; logs missing files and cleanup counts without client-visible paths |
+| Nginx | Done — reference `deploy/nginx/forma.conf` proxies `/api/`, aliases only `__MEDIA_ROOT__/public/`, denies dotfiles/active extensions, disables listings, sets safe headers, forwarded headers and upload/timeouts; `private/` has no location |
+| Documentation | Done — `docs/MEDIA.md`, API, database, security, structure, plan and README; `.env.example` media variables updated |
+
+**Endpoints and permissions**
+
+| Endpoint | Permission |
+| --- | --- |
+| `GET /api/v1/admin/media` | `media:read` |
+| `GET /api/v1/admin/media/{id}` | `media:read` |
+| `POST /api/v1/admin/media` | `media:create` |
+| `PATCH /api/v1/admin/media/{id}` | `media:update` |
+| `DELETE /api/v1/admin/media/{id}` | `media:delete` (+ `media:manage` for `force=true`) |
+| `GET /api/v1/admin/media/{id}/content` | `media:read` |
+| `POST /api/v1/admin/media/{id}/replace` | `media:update` |
+
+Every handler has an explicit `@PreAuthorize`; all endpoints are asserted in OpenAPI.
+
+**Storage layout.** `MEDIA_ROOT` is absolutized at startup. Bytes are stored as
+`public/yyyy/MM/<uuid>.<ext>` or `private/yyyy/MM/<uuid>.<ext>` (relative paths only in
+PostgreSQL), with `.staging/upload-*.tmp` during upload. The uploaded filename is metadata
+only. The default visibility is `Private`; public URLs are emitted only for active Public
+assets.
+
+**Supported matrix.** JPEG (`.jpg`/`.jpeg`), PNG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT,
+CSV, MP3, WAV, M4A, MP4 and WebM — exact signatures, MIME and dimensions are in
+`docs/MEDIA.md` §6. SVG, HTML, XML, other archives, macro-enabled Office files,
+executables, empty/truncated files, extension/content mismatches and spoofed MIME types
+are rejected with `415` (or `400` for an empty file).
+
+**Tests added (24).** Unit: `FileTypeDetectorTest` (4) and `LocalFileStorageTest` (4).
+Integration: `MediaIT` (12), `MediaCleanupIT` (1), `MediaConcurrencyIT` (1), the V5→V6
+migration case in `ContentModelMigrationIT` (1) and the media-kind entry case in `EntryIT`
+(1). Existing suites are unchanged and green. Coverage includes the detection matrix,
+spoofing/oversize boundaries, traversal/absolute paths, symlinks, staging, metadata,
+listing, duplicate checksums, replacement, authentication/permissions, ranges, forced and
+published deletion, historical revisions, concurrency and V5→V6/FK validation.
+
+**Migration verification.** `FlywayMigrationIT` reaches V6 from a clean database, checks
+every table and the applied order `1,2,4,5,6`. `ContentModelMigrationIT` upgrades V1+V2
+through V6, V4 through V6 and V5 through V6; the V5 case preserves entries, revisions,
+relations and data before adding and validating the media FK. A re-run on an already-V6
+schema executes zero migrations. No V1–V5 file was modified. The real development
+database was also upgraded in place from V5 to V6: users 1, roles 4, permissions 91,
+grants 214, settings 1 and the existing content/entry counts were unchanged; `media_assets`
+was created and `fk_entry_media_refs_asset` is validated.
+
+### 14.1 Known limitations (Phase 6)
+
+1. **Filesystem and database writes are compensated, not atomic.** A crash between a
+   successful final move and the database commit can leave a file with no row; a crash
+   after a committed delete/replace can leave the old file behind. The cleanup job
+   removes aged files with no active row, but there is no cross-store journal. Restoring
+   only one store can leave broken references; see `docs/MEDIA.md` §9.
+2. **Cleanup is age-based and scheduled.** A file is not deleted merely because no entry
+   references it. A very recent orphan survives until the configured threshold; missing
+   files for active rows are logged, not auto-repaired.
+3. **The Nginx file is a reference, not a delivered site config.** Placeholders must be
+   replaced and `nginx -t` run on the actual deployment; no Nginx binary was available in
+   this workspace to validate syntax. The application's dev mapping is only for local
+   `/media/**` testing.
+4. **Detection is a conservative signature allowlist, not antivirus.** It rejects active
+   formats and malformed/truncated files, but does not scan document macros or embedded
+   payloads beyond the documented checks.
+5. **Single-instance assumptions remain.** PostgreSQL advisory/row locks protect the
+   documented races; there is no distributed lock for the cleanup scheduler.
+6. **No persistent activity log.** Forced deletion emits a structured security/audit
+   event; the `activity_logs` read model remains Phase 8 as planned.
