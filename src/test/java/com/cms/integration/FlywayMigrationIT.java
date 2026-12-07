@@ -31,11 +31,11 @@ class FlywayMigrationIT extends AbstractIntegrationTest {
     void allMigrationsAreAppliedInOrder() {
         var current = flyway.info().current();
         assertThat(current).isNotNull();
-        assertThat(current.getVersion().getVersion()).isEqualTo("6");
+        assertThat(current.getVersion().getVersion()).isEqualTo("7");
         assertThat(current.getState()).isEqualTo(MigrationState.SUCCESS);
         assertThat(flyway.info().applied())
                 .extracting(info -> info.getVersion().getVersion())
-                .containsExactly("1", "2", "4", "5", "6");
+                .containsExactly("1", "2", "4", "5", "6", "7");
         assertThat(flyway.info().applied())
                 .allSatisfy(info -> assertThat(info.getState()).isEqualTo(MigrationState.SUCCESS));
     }

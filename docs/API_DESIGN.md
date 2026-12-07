@@ -34,7 +34,7 @@ Page metadata: `{ page, size, totalElements, totalPages, hasNext, requestId, tim
 | --- | --- | --- |
 | 400 | `VALIDATION_FAILED` | Bean Validation on the request |
 | 400 | `UNKNOWN_FIELD`, `UNKNOWN_PARAMETER`, `INVALID_SORT` | Bad query input |
-| 400 | `QUERY_TOO_COMPLEX` | Public API limits exceeded |
+| 400 | `VALIDATION_FAILED` (with `fields[]`) | Phase 7 public field/populate/filter/sort limits exceeded |
 | 400 | `INVALID_RESET_TOKEN`, `RESET_TOKEN_EXPIRED` | Password reset |
 | 401 | `UNAUTHORIZED`, `INVALID_CREDENTIALS`, `TOKEN_STALE`, `ACCOUNT_DISABLED`, `INVALID_REFRESH_TOKEN`, `TOKEN_ALREADY_ROTATED`, `REFRESH_TOKEN_REUSED`, `REFRESH_TOKEN_EXPIRED` | Auth |
 | 403 | `ACCESS_DENIED`, `CSRF_TOKEN_INVALID`, `CSRF_ORIGIN_MISMATCH`, `SELF_MODIFICATION_FORBIDDEN` | Authorization |
@@ -260,8 +260,10 @@ components are created bottom-up.
 | GET | `/{id}/translations` | `content:read` | Every locale version in the entry's translation group |
 | POST | `/{id}/translations` | `content:create` | Creates a new draft in the same group; one entry per locale |
 
-Phase 5 deliberately does not implement status transitions, `PATCH`, duplicate or revision
-restore. Those remain Phase 7/9 work. Entry writes never touch `published_data`.
+Entry writes are always draft edits: create/update accept only `Draft`, and every
+lifecycle change goes through the publishing endpoints in §7. A write never touches
+`published_data`, so a published snapshot remains stable until an explicit republish.
+`PATCH`, duplicate and revision restore remain later work.
 
 `EntryResponse` (mirrors the frontend `Entry` plus server metadata):
 
@@ -292,8 +294,7 @@ restore. Those remain Phase 7/9 work. Entry writes never touch `published_data`.
 
 Status values on the wire are the frontend's strings: `Draft`, `In Review`,
 `Scheduled`, `Published`, `Archived` (DB stores `DRAFT`… and the mapper converts).
-Phase 5 only creates `Draft`; sending any other status is `400 VALIDATION_FAILED` until
-the publishing workflow lands.
+Create/update still accept only `Draft`; use §7 for transitions.
 
 ### Entry data rules (Phase 5)
 
@@ -351,7 +352,7 @@ answers `400 INVALID_FILTER`. Sort fields are allowlisted (`title`, `status`, `s
 | --- | --- | --- | --- |
 | POST | `/entries/{id}/submit` | `content:update` | `Draft → In Review` |
 | POST | `/entries/{id}/approve` | `content:approve` or `publishing:approve` | `In Review → Published`; self-approval requires `publishing:approve` |
-| POST | `/entries/{id}/reject` | `publishing:approve` | `In Review → Draft`, optional `{reason}` (stored in activity log) |
+| POST | `/entries/{id}/reject` | `publishing:approve` | `In Review → Draft`, optional `{reason}` (persisted in `entries.review_reason` and the lifecycle event) |
 | POST | `/entries/{id}/publish` | `content:publish` or `publishing:publish` | `Draft|In Review|Scheduled → Published` |
 | POST | `/entries/{id}/unpublish` | `content:publish` | `Published → Draft`; snapshot retained |
 | POST | `/entries/{id}/archive` | `content:update` | `* → Archived` (from Published also hides it publicly) |
@@ -359,12 +360,16 @@ answers `400 INVALID_FILTER`. Sort fields are allowlisted (`title`, `status`, `s
 | DELETE | `/entries/{id}/schedule` | `content:publish` | `Scheduled → Draft` |
 | GET | `/review-queue` | `publishing:read` | entries `status = IN_REVIEW`, paged, with type/author/locale |
 | GET | `/scheduled` | `publishing:read` | entries `status = SCHEDULED`, ordered by `scheduledAt` |
-| POST | `/run-scheduler` | `publishing:manage` | manual tick (ops/debug); returns `{ processed: n }` |
+| POST | `/run-scheduler` | `publishing:manage` | manual tick (ops/debug); returns the standard envelope with `data.processed = n` |
 
-Every transition is a single transaction with a conditional update
-(`... WHERE id = :id AND status = :expected`), so a double click or a scheduler race
-cannot apply twice. Invalid transition → `409 INVALID_STATUS_TRANSITION` with
-`{ "from": "Draft", "to": "Published" }` in `details`.
+Every transition is a single transaction. The service first takes `SELECT … FOR UPDATE`
+on the entry, then applies a version-checked update, so a double click or a scheduler
+race cannot apply twice. `publish` is idempotent when the working data already equals
+the published snapshot; otherwise a republish appends a new published revision. Invalid
+transition → `409 INVALID_STATUS_TRANSITION` with
+`{ "from": "Draft", "to": "Published" }` in `error.details`. `unpublish` on an
+already-draft entry that still has a snapshot is an idempotent no-op; `archive` on an
+already-archived entry is also a no-op. An empty rejection body is allowed.
 
 ---
 
@@ -434,15 +439,20 @@ ISO-8601 instants, paging, search and an allowlisted sort (`name`, `createdAt`,
 
 | Method | Path | Permission |
 | --- | --- | --- |
-| GET | `/` | `content:read` |
+| GET | `/` | `settings:read` |
 | POST | `/` | `settings:update` — `{code,label,direction,fallback,enabled}` |
 | PATCH | `/{code}` | `settings:update` |
 | DELETE | `/{code}` | `settings:update` — `409` if used by entries/menus or if it is the default |
 
 `LocaleResponse` matches the frontend `Locale` exactly:
 `{code, label, direction, fallback, enabled}` (`direction` is `"ltr"`/`"rtl"`).
-Phase 5 seeds `en` and `fa-IR` in the `locales` table so entries can validate their
-locale; the CRUD endpoints above remain Phase 7.
+`code` is immutable and matches `^[a-z]{2,3}(-[A-Za-z0-9]{1,8})*$` (for example `en`,
+`fa-IR`). `direction` is exactly `ltr` or `rtl`. `fallback` must name an existing locale,
+cannot point at itself, and the resulting chain cannot contain a cycle. Disabling a
+locale keeps existing entries and removes the locale from new-entry selection and from
+`/public/locales`. Deletion is rejected while entries use the locale, while another
+locale names it as fallback, or while it is the settings default/fallback. Phase 5 seeds
+`en` and `fa-IR`; Phase 7 adds administration without rewriting those rows.
 
 ---
 
@@ -566,8 +576,8 @@ redacted at write time.
 | GET | `/{apiId}` | Collection documents: `?locale=&page&size&sort=&fields=&populate=&filter[field][op]=` |
 | GET | `/{apiId}/{slug}` | Single document by slug (or the only document for `SINGLE` types) |
 | GET | `/locales` | Enabled locales |
-| GET | `/menus/{uid}` | Menu tree for `?locale=` (fallback applied) |
-| GET | `/settings` | Public-safe settings subset: `{workspaceName, cmsName, defaultLocale, fallbackLocale, timezone}` |
+| GET | `/menus/{uid}` | **Deferred to Phase 8** with the `menu` module |
+| GET | `/settings` | **Deferred to Phase 8** with the `settings` module |
 
 Document shape:
 
@@ -587,13 +597,31 @@ Document shape:
 }
 ```
 
+- The only entry source is `entries.published_data` with `status = 'PUBLISHED'`; the
+delivery module has no query that selects `entries.data`.
 - `data` contains only fields with `public_read = true`, optionally narrowed by
-  `fields=`; relations expanded only when requested via `populate=` (max depth 2,
-  max 5 relations, 25 items each).
+  `fields=`. Requesting a private or unknown field is `400 VALIDATION_FAILED`; the
+  parameter can never widen the allowlist. `populate=` accepts at most 5 public relation
+  fields and expands at most 25 items per field; nested expansion is bounded.
+- Rich Text values are sanitized with jsoup at the response boundary. Stored JSONB and
+  historical revisions are not modified. Nested component and dynamic-zone rich text is
+  sanitized recursively.
+- Media `url` is present only for a non-deleted `PUBLIC` asset under the public subtree;
+  private paths/URLs never appear. Unknown/internal keys (`__legacy*`) are dropped.
 - No `status`, `authorId`, `createdBy`, revision or draft fields.
-- `Cache-Control: public, max-age=60` and `ETag` from `published_revision`.
+- `Cache-Control: public, max-age=60`; document `ETag` is derived from the published
+  revision and publication instant, collection `ETag` from the page and its published
+  revisions. `If-None-Match` answers `304` when it matches. Unpublish/archive makes the
+  document `404`; republish changes the ETag.
+- Locale resolution: an explicit disabled/unknown locale is `404`; a missing document in
+  an enabled requested locale walks its fallback chain (cycle-safe, max 8 hops), then the
+  settings fallback/default. The actual locale is returned in `Content-Language` and in
+  the document's `locale`. Collections use the requested/default locale without falling
+  back to a different locale for an empty result.
 - Unknown type, unpublished type, unpublished document → `404 NOT_FOUND`.
-- Optional `Authorization: Bearer fca_…` raises rate limits and enforces scopes.
+- Menu and settings delivery routes are not registered; they are deferred to Phase 8.
+- Optional `Authorization: Bearer fca_…` API-client scopes/rate limits are Phase 8; the
+  routes are anonymous in Phase 7.
 
 ---
 

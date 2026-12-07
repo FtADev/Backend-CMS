@@ -54,13 +54,18 @@ public class EntryVersion {
 
     public EntryVersion(UUID entryId, int version, int schemaVersion, JsonNode data,
                         EntryStatus status, UUID createdBy, String note) {
+        this(entryId, version, schemaVersion, data, status, createdBy, note, false);
+    }
+
+    public EntryVersion(UUID entryId, int version, int schemaVersion, JsonNode data,
+                        EntryStatus status, UUID createdBy, String note, boolean published) {
         this.id = UUID.randomUUID();
         this.entryId = entryId;
         this.version = version;
         this.schemaVersion = schemaVersion;
         this.data = data;
         this.status = status.name();
-        this.published = false;
+        this.published = published;
         this.createdBy = createdBy;
         this.note = note;
     }
@@ -99,5 +104,9 @@ public class EntryVersion {
 
     public String getNote() {
         return note;
+    }
+
+    public boolean isPublished() {
+        return published;
     }
 }

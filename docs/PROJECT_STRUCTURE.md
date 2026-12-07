@@ -1,8 +1,8 @@
 # Forma CMS — Project Structure & Architectural Rules
 
-> Status: **Phase 0 deliverable — for review. No implementation code exists yet.**
-> This document is normative. Any code that contradicts it is a defect, unless this
-> document is amended in the same change and the amendment is called out.
+> Status: **Phase 7 implemented.** This document is normative. Any code that contradicts
+> it is a defect, unless this document is amended in the same change and the amendment
+> is called out.
 
 ---
 
@@ -136,6 +136,25 @@ never imports entry entities/repositories, and entry never imports media reposit
 `LocalFileStorage` is the only filesystem boundary; controllers and JPA entities never
 see absolute paths or bytes.
 
+Phase 7 adds three modules without reversing a dependency:
+
+- `publishing` declares `EntryLifecyclePort`, implemented by `entry.service.EntryLifecycleAdapter`.
+  Entry does not import publishing. The publishing service takes entry row locks in its own
+  JDBC repository and calls entry/content-type/media services for validation and reference
+  work; it never injects another module's repository.
+- `delivery` owns `DeliveryRepository`, a read-only JDBC repository whose entry queries
+  select only `published_data` and whose joins return no admin fields. It depends on the
+  `LocaleService` read API and a small settings adapter, not on admin controllers or entry
+  write services. Public menu/settings routes are not registered.
+- `locale` owns locale CRUD and fallback-chain resolution. Entry and settings depend on
+  narrow ports (`EntryLocalePort`, `LocaleReferenceCounter`) instead of the locale
+  repository, keeping locale deletion guards transactional without a bidirectional
+  dependency.
+
+Lifecycle notifications use `ApplicationEventPublisher` with `@TransactionalEventListener`
+and `fallbackExecution = false`, so a rolled-back transition emits nothing. Persistent
+activity logs and webhooks remain Phase 8 consumers.
+
 ---
 
 ## 3. Module responsibilities
@@ -154,7 +173,7 @@ see absolute paths or bytes.
 | `entry` | Entry CRUD, JSONB values, schema-driven validation, relations, media references, revisions | Publish, unpublish, or schedule |
 | `media` | File writes/reads on disk, metadata, reference counting, delete policy | Serve admin-only bytes through the public path |
 | `publishing` | Status machine, review/approval, scheduled publication, published snapshot | Own entry editing |
-| `delivery` | Read-only public projections of published snapshots, public menus/settings | Read `entry.data`, drafts, or admin metadata |
+| `delivery` | Read-only public projections of published snapshots (public menu/settings routes deferred to Phase 8) | Read `entry.data`, drafts, or admin metadata |
 | `locale` | Locale catalog, default/fallback rules, enable/disable | Translate values |
 | `menu` | Menu definitions and nested items per locale | Resolve entry links into full documents |
 | `settings` | Singleton global settings | Store secrets |
@@ -180,7 +199,8 @@ Cross-module rules:
 2. `security` may depend on `user`, `role`, `permission` (read-only queries through
    their services or dedicated `*QueryService` beans) and on `common`, `config`.
 3. No module may depend on `delivery`. `delivery` depends on `entry`, `contenttype`,
-   `media`, `locale`, `menu`, `settings` **read models only**.
+   `media` and `locale` **read models only**; it has its own read-only repository rather
+   than importing their repositories. Menu/settings delivery waits for Phase 8.
 4. `publishing` may call `entry` services; `entry` **must not** call `publishing`
    (no cycles). Publication transitions are publishing's responsibility; entry
    editing is entry's.

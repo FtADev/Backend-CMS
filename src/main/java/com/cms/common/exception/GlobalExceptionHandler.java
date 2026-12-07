@@ -42,7 +42,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ApiError> handleApiException(ApiException ex, HttpServletRequest request) {
-        return respond(ex.getCode(), ex.getMessage(), ex.getFields(), request, ex);
+        return respond(ex.getCode(), ex.getMessage(), ex.getFields(), ex.getDetails(), request, ex);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -56,7 +56,7 @@ public class GlobalExceptionHandler {
         }
         ex.getBindingResult().getGlobalErrors().forEach(error ->
                 fields.add(new FieldError("_", codeOf(error.getCode()), messageOf(error.getDefaultMessage()))));
-        return respond(ErrorCode.VALIDATION_FAILED, "Request validation failed.", fields, request, null);
+        return respond(ErrorCode.VALIDATION_FAILED, "Request validation failed.", fields, null, request, null);
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
@@ -67,7 +67,7 @@ public class GlobalExceptionHandler {
                         codeOf(violation.getConstraintDescriptor().getAnnotation().annotationType().getSimpleName()),
                         messageOf(violation.getMessage())))
                 .toList();
-        return respond(ErrorCode.VALIDATION_FAILED, "Request validation failed.", fields, request, null);
+        return respond(ErrorCode.VALIDATION_FAILED, "Request validation failed.", fields, null, request, null);
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
@@ -75,7 +75,7 @@ public class GlobalExceptionHandler {
                                                            HttpServletRequest request) {
         List<FieldError> fields = List.of(new FieldError(
                 ex.getParameterName(), "REQUIRED", "Parameter is required."));
-        return respond(ErrorCode.VALIDATION_FAILED, "Request validation failed.", fields, request, null);
+        return respond(ErrorCode.VALIDATION_FAILED, "Request validation failed.", fields, null, request, null);
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
@@ -83,31 +83,31 @@ public class GlobalExceptionHandler {
                                                        HttpServletRequest request) {
         List<FieldError> fields = List.of(new FieldError(
                 ex.getName(), "INVALID_TYPE", "Value has an invalid type."));
-        return respond(ErrorCode.VALIDATION_FAILED, "Request validation failed.", fields, request, null);
+        return respond(ErrorCode.VALIDATION_FAILED, "Request validation failed.", fields, null, request, null);
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiError> handleUnreadableBody(HttpMessageNotReadableException ex,
                                                          HttpServletRequest request) {
-        return respond(ErrorCode.MALFORMED_REQUEST, "Request body is missing or malformed.", null, request, null);
+        return respond(ErrorCode.MALFORMED_REQUEST, "Request body is missing or malformed.", null, null, request, null);
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ApiError> handleMethodNotSupported(HttpRequestMethodNotSupportedException ex,
                                                              HttpServletRequest request) {
         return respond(ErrorCode.METHOD_NOT_ALLOWED,
-                "Method " + ex.getMethod() + " is not supported for this resource.", null, request, null);
+                "Method " + ex.getMethod() + " is not supported for this resource.", null, null, request, null);
     }
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     public ResponseEntity<ApiError> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException ex,
                                                                HttpServletRequest request) {
-        return respond(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "Content type is not supported.", null, request, null);
+        return respond(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "Content type is not supported.", null, null, request, null);
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ApiError> handleNoResource(NoResourceFoundException ex, HttpServletRequest request) {
-        return respond(ErrorCode.NOT_FOUND, "The requested resource was not found.", null, request, null);
+        return respond(ErrorCode.NOT_FOUND, "The requested resource was not found.", null, null, request, null);
     }
 
     @ExceptionHandler(MissingServletRequestPartException.class)
@@ -115,20 +115,19 @@ public class GlobalExceptionHandler {
                                                       HttpServletRequest request) {
         List<FieldError> fields = List.of(new FieldError(
                 ex.getRequestPartName(), "REQUIRED", "This multipart part is required."));
-        return respond(ErrorCode.VALIDATION_FAILED, "Request validation failed.", fields, request, null);
+        return respond(ErrorCode.VALIDATION_FAILED, "Request validation failed.", fields, null, request, null);
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<ApiError> handlePayloadTooLarge(MaxUploadSizeExceededException ex,
                                                           HttpServletRequest request) {
-        return respond(ErrorCode.PAYLOAD_TOO_LARGE, "Uploaded payload exceeds the allowed size.", null, request, null);
+        return respond(ErrorCode.PAYLOAD_TOO_LARGE, "Uploaded payload exceeds the allowed size.", null, null, request, null);
     }
 
     @ExceptionHandler(OptimisticLockingFailureException.class)
     public ResponseEntity<ApiError> handleOptimisticLock(OptimisticLockingFailureException ex,
                                                          HttpServletRequest request) {
-        return respond(ErrorCode.CONCURRENT_MODIFICATION,
-                "The resource was modified by someone else. Reload and retry.", null, request, null);
+        return respond(ErrorCode.CONCURRENT_MODIFICATION, "The resource was modified by someone else. Reload and retry.", null, null, request, null);
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
@@ -137,22 +136,23 @@ public class GlobalExceptionHandler {
         log.warn("data_integrity_violation path={} traceId={} cause={}",
                 request.getRequestURI(), RequestContext.currentRequestId(),
                 ex.getMostSpecificCause().getClass().getSimpleName());
-        return respond(ErrorCode.CONFLICT, "The request conflicts with existing data.", null, request, null);
+        return respond(ErrorCode.CONFLICT, "The request conflicts with existing data.", null, null, request, null);
     }
 
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ApiError> handleAccessDenied(AccessDeniedException ex, HttpServletRequest request) {
-        return respond(ErrorCode.ACCESS_DENIED, "Access is denied.", null, request, null);
+        return respond(ErrorCode.ACCESS_DENIED, "Access is denied.", null, null, request, null);
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleUnexpected(Exception ex, HttpServletRequest request) {
-        return respond(ErrorCode.INTERNAL_ERROR, GENERIC_MESSAGE, null, request, ex);
+        return respond(ErrorCode.INTERNAL_ERROR, GENERIC_MESSAGE, null, null, request, ex);
     }
 
     private ResponseEntity<ApiError> respond(ErrorCode code,
                                              String message,
                                              List<FieldError> fields,
+                                             java.util.Map<String, Object> details,
                                              HttpServletRequest request,
                                              Exception cause) {
         String traceId = RequestContext.currentRequestId();
@@ -167,7 +167,8 @@ public class GlobalExceptionHandler {
                 code.name(),
                 message,
                 traceId,
-                fields == null || fields.isEmpty() ? null : List.copyOf(fields)));
+                fields == null || fields.isEmpty() ? null : List.copyOf(fields),
+                details == null || details.isEmpty() ? null : java.util.Map.copyOf(details)));
         return ResponseEntity.status(code.getStatus()).body(body);
     }
 

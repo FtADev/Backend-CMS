@@ -5,11 +5,13 @@ public delivery API. It models content types, entries, media, publishing, menus,
 localization, users, roles and permissions, and exposes two surfaces:
 
 - `/api/v1/admin/**` — authenticated, permission-gated administration.
-- `/api/v1/public/**` — anonymous read-only delivery of published snapshots (later phases).
+- `/api/v1/public/**` — anonymous read-only delivery of published snapshots.
 
-Phase 1 (foundation), Phase 2 (authentication/authorization) and Phase 3 (users, roles,
-permissions) are implemented. The remaining phases are tracked in
-[docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+Phases 1–7 are implemented: foundation, authentication/authorization, users/roles,
+content types/components, entries, media, and publishing/localization with anonymous
+public delivery. Menus, settings administration, API clients, webhooks and activity logs
+remain Phase 8; see [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) and
+[docs/PUBLISHING.md](docs/PUBLISHING.md).
 
 ---
 
@@ -51,7 +53,12 @@ One deployable Spring Boot application, organised by feature under `com.cms`:
 | `user` | Users, accounts, admin CRUD, activation/deactivation, session revocation |
 | `role` | Role CRUD, permission replacement, deletion guards |
 | `permission` | Catalog read API and role → permission grant persistence |
-| `content*`, `media`, `publishing`, … | Later phases |
+| `contenttype`, `component` | Content-type and component definitions, schema versions and validation |
+| `entry` | Entries (JSONB), relations, media references, immutable revisions |
+| `media` | Filesystem storage, metadata, usage guards, public/private streaming |
+| `publishing` | Review state machine, snapshots, scheduling and lifecycle events |
+| `delivery` | Anonymous read-only public projections from published snapshots |
+| `locale` | Locale CRUD, enable/disable, fallback-chain validation |
 
 Rules that hold across modules:
 
@@ -94,6 +101,8 @@ variables (IDE run configuration, shell export, or your deployment platform) —
 | `CMS_MEDIA_CLEANUP_ENABLED` | no | Enable scheduled staging/orphan cleanup (default `true`) |
 | `CMS_MEDIA_STAGING_RETENTION` / `CMS_MEDIA_ORPHAN_RETENTION` | no | Cleanup age thresholds (defaults `PT24H` / `P7D`) |
 | `CMS_MULTIPART_MAX_FILE_SIZE` / `CMS_MULTIPART_MAX_REQUEST_SIZE` | no | Servlet outer limits (defaults `25MB` / `26MB`) |
+| `CMS_PUBLISHING_SCHEDULER_ENABLED` | no | Enable the in-process publication scheduler (default `true`) |
+| `CMS_PUBLISHING_SCHEDULER_INTERVAL_MS` / `CMS_PUBLISHING_SCHEDULER_INITIAL_DELAY_MS` | no | Fixed delay and initial delay in ms (defaults `30000` / `5000`) |
 | `CMS_BOOTSTRAP_ADMIN_EMAIL` / `CMS_BOOTSTRAP_ADMIN_PASSWORD` | first run | Creates the first super-admin while `users` is empty |
 | `PGADMIN_DEFAULT_EMAIL` / `PGADMIN_DEFAULT_PASSWORD` | no | Development pgAdmin login |
 | `PGADMIN_PORT` | no | Host port for pgAdmin (default `5050`) |
@@ -155,6 +164,11 @@ curl http://localhost:8080/actuator/health        # public, minimal
 
 The admin health endpoint requires an authenticated session with `settings:read`.
 
+The publication scheduler is enabled by default and runs every 30 seconds. It uses
+PostgreSQL row locks, so two ticks cannot publish one entry twice. Tests and single-shot
+operations can disable it with `CMS_PUBLISHING_SCHEDULER_ENABLED=false` and call the
+manual `POST /api/v1/admin/publishing/run-scheduler` endpoint instead.
+
 ---
 
 ## Tests
@@ -176,6 +190,9 @@ across classes; Docker must be running. Tests never skip because Docker is missi
 | `http://localhost:8080/swagger-ui.html` | Swagger UI |
 | `http://localhost:8080/v3/api-docs` | OpenAPI 3 document |
 | `http://localhost:8080/api/v1/admin/health` | App + database status (`settings:read`) |
+| `http://localhost:8080/api/v1/public/content-types` | Anonymous public content-type catalog |
+| `http://localhost:8080/api/v1/public/{apiId}` | Anonymous published collection/document list |
+| `http://localhost:8080/api/v1/public/locales` | Anonymous enabled locales |
 | `http://localhost:8080/actuator/health` | Public liveness/readiness |
 | `http://localhost:5050` | pgAdmin 4 (development only) |
 

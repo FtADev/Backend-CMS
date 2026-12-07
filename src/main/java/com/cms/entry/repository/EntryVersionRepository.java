@@ -19,7 +19,12 @@ public interface EntryVersionRepository extends JpaRepository<EntryVersion, UUID
 
     Optional<EntryVersion> findByEntryIdAndVersion(UUID entryId, int version);
 
+    /**
+     * Draft retention never removes a publication snapshot: published rows are
+     * retained for as long as the entry exists, independent of the last-50 window.
+     */
     @Modifying
-    @Query("delete from EntryVersion v where v.entryId = :entryId and v.version <= :cutoff")
+    @Query("delete from EntryVersion v where v.entryId = :entryId "
+            + "and v.version <= :cutoff and v.published = false")
     int prune(@Param("entryId") UUID entryId, @Param("cutoff") int cutoff);
 }

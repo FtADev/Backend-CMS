@@ -1,7 +1,7 @@
 # Forma CMS — Database Design
 
-> Status: **Phase 0 deliverable — for review.** No migrations exist yet; the first
-> migration is written in Phase 1 and later phases add tables by versioned migration.
+> Status: **V7 applied.** Migrations V1, V2, V4–V7 are append-only and validated by the
+> Testcontainers migration suite; V3 remains unused.
 
 ---
 
@@ -192,6 +192,7 @@ extra table or column.
 | `published_at` | timestamptz | |
 | `scheduled_at` | timestamptz | set when status = `SCHEDULED` |
 | `published_revision` | int | `entry_versions.version` of the published snapshot |
+| `review_reason` | varchar(500) | last reviewer rejection reason (V7) |
 | `author_id` | uuid FK → users | |
 | `created_by`/`updated_by` | uuid FK → users | |
 | `version` | bigint not null default 0 | JPA `@Version` optimistic lock |
@@ -203,6 +204,8 @@ Indexes:
 `uq_entries_slug (content_type_id, locale, slug) where slug is not null`,
 `uq_entries_translation (translation_group_id, locale)`,
 `idx_entries_schedule (scheduled_at) where status = 'SCHEDULED'`,
+`idx_entries_public_slug (content_type_id, locale, slug) where status = 'PUBLISHED' and slug is not null`,
+`idx_entries_scheduled_due (scheduled_at, id) where status = 'SCHEDULED'`,
 optional `idx_entries_data_gin using gin (data jsonb_path_ops)` created per
 content type only when filtering is enabled (Phase 5 decision, measured).
 
@@ -210,8 +213,9 @@ content type only when filtering is enabled (Phase 5 decision, measured).
 `data jsonb`, `status varchar(20)`, `published boolean`, `created_by`, `created_at`,
 `note varchar(200)`. Unique `(entry_id, version)`. Phase 5 appends one row on every
 create/update, capturing the full document and the content-type version at that moment;
-Phase 7 adds `published = true` rows for publish snapshots. Retention keeps the last 50
-per entry (pruned in the same transaction).
+Phase 7 adds `published = true` rows for publish snapshots. Draft retention keeps the
+last 50 rows per entry and never deletes a published row; `idx_entry_versions_published`
+supports that protection.
 
 **`entry_relations`** — derived index of relation field values, written in the same
 transaction as the entry:
@@ -316,6 +320,8 @@ entries.data            ← working copy, edited by admins, may be incomplete
 entries.published_data  ← immutable copy taken at publish time
 entries.status          ← lifecycle of the working copy
 entries.published_at    ← when published_data was taken
+entries.published_revision ← entry_versions.version of the published snapshot
+entries.review_reason   ← most recent reviewer rejection reason (null otherwise)
 ```
 
 Rules:
@@ -329,21 +335,21 @@ Rules:
    public query requires `status = PUBLISHED`, so the document disappears. A separate
    "archive" transition sets `status = ARCHIVED`.
 4. Scheduled publication sets `status = SCHEDULED` and `scheduled_at`. The scheduler
-   executes:
-   ```sql
-   UPDATE entries
-      SET status = 'PUBLISHED', published_data = data, published_at = now(),
-          version = version + 1, updated_at = now(),
-          published_revision = (SELECT max(version) FROM entry_versions WHERE entry_id = entries.id)
-    WHERE id = :id AND status = 'SCHEDULED' AND scheduled_at <= now()
-   RETURNING id;
-   ```
-   Zero rows means it was already handled (cancelled, rescheduled, or executed by a
-   previous tick) — the operation is idempotent without a separate lock table.
+   selects due ids (`status = 'SCHEDULED' AND scheduled_at <= now()`, ordered by
+   `scheduled_at, id`), then processes each id in its own transaction. That transaction
+   takes `SELECT … FOR UPDATE` on the entry, re-checks the status and due instant after
+   any competing tick, appends one published revision, and performs a version-checked
+   update. A cancelled, rescheduled or already-published row is skipped; a failure in
+   one entry rolls back only that entry. There is no lock table.
 5. The public API reads **only** `published_data` joined with `status = 'PUBLISHED'`.
-   There is no code path in the `delivery` module that can select `data`.
+   There is no code path in the `delivery` module that can select `data`. Rich-text
+   sanitization happens after the snapshot is read and never rewrites it.
 6. `published_data` is nullable: an entry that was never published has no public
-   representation at all.
+   representation at all. Unpublish and archive retain the snapshot but make the
+   document invisible.
+7. Published revisions (`entry_versions.published = true`) are never pruned. The
+   last-50 rule applies only to draft revisions, so every publication snapshot remains
+   available for audit.
 
 ---
 
@@ -396,7 +402,10 @@ Rules:
 
 Indexes exist for: authentication lookups (email, token hash, family), entry listing
 (type + locale + status), publication (`published_at`, `scheduled_at`), slug resolution,
-relations (reverse lookup), media usage, activity timeline, webhook retries.
+relations (reverse lookup), media usage, activity timeline, webhook retries. V7 adds a
+partial `(content_type_id, locale, slug)` index for published public lookup, a partial
+`(scheduled_at, id)` due index, a partial published-revision index and a locale fallback
+index for deletion guards.
 
 Deliberately **not** indexed: arbitrary JSONB field values. JSONB filtering is enabled
 per content type only when a real query needs it, and then a single GIN index with
@@ -415,7 +424,7 @@ the phase report. No `jsonb` expression indexes on individual fields in v1.
 | `V4` | `content_types`, `content_type_fields`, `content_type_versions` | 4 |
 | `V5` | `entries`, `entry_versions`, `entry_relations`, `entry_media_refs`, `locales` + `en`/`fa-IR` seed | 5 |
 | `V6` | `media_assets` (+ non-destructive FK from `entry_media_refs`) | 6 |
-| `V7` | publication columns/additions, scheduled index, locale management | 7 |
+| `V7` | `entries.review_reason`; public-slug, due-scheduler, published-revision and locale-fallback indexes; locale code check. Publication columns/indexes were already introduced by V5, so V7 does not recreate them. | 7 |
 | `V8` | `menus`, `menu_items`, `api_clients`, `webhook_endpoints`, `webhook_deliveries`, `activity_logs` | 8 |
 
 Rules: one logical change per migration; never edit an applied migration; destructive
@@ -452,7 +461,7 @@ their initial grants.
 
 | Data | Retention |
 | --- | --- |
-| `entry_versions` | last 50 per entry + the published revision |
+| `entry_versions` | last 50 draft revisions per entry + every published revision |
 | `refresh_tokens` | 30 days past `expires_at` (needed for reuse detection) |
 | `password_reset_tokens` | 7 days past `expires_at` |
 | `webhook_deliveries` | last 100 per endpoint, max 30 days |

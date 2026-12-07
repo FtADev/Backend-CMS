@@ -78,6 +78,9 @@ public class SecurityConfig {
                         // Public media is served from the public subtree only; private files
                         // have no static mapping and remain behind media:read.
                         .requestMatchers(HttpMethod.GET, "/media/**").permitAll()
+                        // Public delivery is anonymous and read-only. Every query in the
+                        // delivery module is restricted to published snapshots.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/public/**").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .anyRequest().authenticated())

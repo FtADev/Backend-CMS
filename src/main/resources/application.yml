@@ -81,6 +81,10 @@ cms:
       interval-ms: ${CMS_MEDIA_CLEANUP_INTERVAL_MS:21600000}
   content:
     max-entry-bytes: ${CMS_MAX_ENTRY_BYTES:1048576}
+  publishing:
+    scheduler-enabled: ${CMS_PUBLISHING_SCHEDULER_ENABLED:true}
+    scheduler-interval-ms: ${CMS_PUBLISHING_SCHEDULER_INTERVAL_MS:30000}
+    scheduler-initial-delay-ms: ${CMS_PUBLISHING_SCHEDULER_INITIAL_DELAY_MS:5000}
   activity:
     retention-days: ${CMS_ACTIVITY_RETENTION_DAYS:365}
   security:

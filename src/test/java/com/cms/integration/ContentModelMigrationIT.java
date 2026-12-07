@@ -83,7 +83,7 @@ class ContentModelMigrationIT extends AbstractIntegrationTest {
                     "select version from " + schema
                             + ".flyway_schema_history where success and version is not null order by installed_rank",
                     String.class);
-            assertThat(applied).containsExactly("1", "2", "4", "5", "6");
+            assertThat(applied).containsExactly("1", "2", "4", "5", "6", "7");
 
             var alreadyCurrent = Flyway.configure()
                     .dataSource(Objects.requireNonNull(jdbcTemplate.getDataSource()))
@@ -93,7 +93,7 @@ class ContentModelMigrationIT extends AbstractIntegrationTest {
                     .load()
                     .migrate();
             assertThat(alreadyCurrent.migrationsExecuted)
-                    .as("an already-V6 database is a no-op")
+                    .as("an already-V7 database is a no-op")
                     .isZero();
         } finally {
             jdbcTemplate.execute("drop schema if exists " + schema + " cascade");
@@ -235,6 +235,77 @@ class ContentModelMigrationIT extends AbstractIntegrationTest {
                     """, Boolean.class, schema + ".entry_media_refs");
             assertThat(validated).isTrue();
             assertThat(count(schema, "entry_media_refs")).isEqualTo(1);
+        } finally {
+            jdbcTemplate.execute("drop schema if exists " + schema + " cascade");
+        }
+    }
+
+    @Test
+    void upgradesV6ToV7PreservingPublicationSnapshotsAndAddingIndexesAndLocaleGuards() {
+        String schema = "phase7_legacy_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        try {
+            Flyway.configure()
+                    .dataSource(Objects.requireNonNull(jdbcTemplate.getDataSource()))
+                    .schemas(schema).defaultSchema(schema)
+                    .locations("classpath:db/migration")
+                    .target(MigrationVersion.fromVersion("6"))
+                    .load().migrate();
+
+            jdbcTemplate.update("""
+                    insert into %s.content_types (uid, api_id, name, kind, version, title_field)
+                    values ('legacy-published', 'legacy-published', 'Legacy published',
+                            'COLLECTION', 2, 'title')
+                    """.formatted(schema));
+            UUID typeId = jdbcTemplate.queryForObject(
+                    "select id from " + schema + ".content_types where uid = 'legacy-published'",
+                    UUID.class);
+            UUID entryId = UUID.randomUUID();
+            jdbcTemplate.update("""
+                    insert into %s.entries
+                        (id, content_type_id, translation_group_id, locale, slug, title, status,
+                         data, published_data, published_at, published_revision)
+                    values (?, ?, ?, 'en', 'legacy-slug', 'Legacy title', 'PUBLISHED',
+                            '{"title":"Draft title"}'::jsonb,
+                            '{"title":"Published title"}'::jsonb, now(), 2)
+                    """.formatted(schema), entryId, typeId, UUID.randomUUID());
+            jdbcTemplate.update("""
+                    insert into %s.entry_versions
+                        (entry_id, version, schema_version, data, status, published)
+                    values (?, 2, 2, '{"title":"Published title"}'::jsonb, 'PUBLISHED', true)
+                    """.formatted(schema), entryId);
+
+            Flyway.configure()
+                    .dataSource(Objects.requireNonNull(jdbcTemplate.getDataSource()))
+                    .schemas(schema).defaultSchema(schema)
+                    .locations("classpath:db/migration")
+                    .load().migrate();
+
+            assertThat(jdbcTemplate.queryForObject(
+                    "select published_data ->> 'title' from " + schema + ".entries where id = ?",
+                    String.class, entryId)).isEqualTo("Published title");
+            assertThat(jdbcTemplate.queryForObject(
+                    "select status from " + schema + ".entries where id = ?", String.class, entryId))
+                    .isEqualTo("PUBLISHED");
+            assertThat(jdbcTemplate.queryForObject(
+                    "select count(*) from " + schema + ".entry_versions where published",
+                    Integer.class)).isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject("""
+                    select count(*) from information_schema.columns
+                     where table_schema = ? and table_name = 'entries' and column_name = 'review_reason'
+                    """, Integer.class, schema)).isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject("""
+                    select count(*) from pg_indexes
+                     where schemaname = ?
+                       and indexname in ('idx_entries_public_slug', 'idx_entries_scheduled_due',
+                                         'idx_entry_versions_published', 'idx_locales_fallback')
+                    """, Integer.class, schema)).isEqualTo(4);
+            assertThat(jdbcTemplate.queryForObject("""
+                    select count(*) from pg_constraint
+                     where conrelid = ?::regclass and conname = 'ck_locales_code'
+                    """, Integer.class, schema + ".locales")).isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject(
+                    "select count(*) from " + schema + ".locales where code in ('en', 'fa-IR')",
+                    Integer.class)).isEqualTo(2);
         } finally {
             jdbcTemplate.execute("drop schema if exists " + schema + " cascade");
         }

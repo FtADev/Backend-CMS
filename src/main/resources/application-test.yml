@@ -14,6 +14,9 @@ logging:
     org.flywaydb: INFO
 
 cms:
+  publishing:
+    # Integration tests drive the scheduler explicitly so ticks cannot race fixtures.
+    scheduler-enabled: false
   cors:
     allowed-origins: http://localhost:3000
   storage:

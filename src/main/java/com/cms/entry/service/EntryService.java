@@ -171,7 +171,7 @@ public class EntryService {
     @Transactional
     public EntryResponse create(CreateEntryRequest request, CurrentUser actor) {
         EntrySchemaSpec schema = schemas.requireEntrySchema(request.type());
-        requireLocale(request.locale());
+        requireLocaleForWrite(request.locale());
         requireDraftStatus(request.status());
         JsonNode data = normalizeData(request.data());
         checkSize(data);
@@ -294,7 +294,7 @@ public class EntryService {
                                            CurrentUser actor) {
         Entry parent = requireEntry(id);
         EntrySchemaSpec schema = schemas.requireEntrySchema(parent.getContentTypeId());
-        requireLocale(request.locale());
+        requireLocaleForWrite(request.locale());
         requireDraftStatus(request.status());
         if (parent.getLocale().equals(request.locale())) {
             throw new ApiException(ErrorCode.CONFLICT,
@@ -460,6 +460,20 @@ public class EntryService {
                     "Entry data is invalid.",
                     List.of(new FieldError("locale", "UNKNOWN_LOCALE",
                             "Locale '" + code + "' is not configured.")));
+        }
+    }
+
+    private void requireLocaleForWrite(String code) {
+        var locale = locales.findByCodeForShare(code)
+                .orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_FAILED,
+                        "Entry data is invalid.",
+                        List.of(new FieldError("locale", "UNKNOWN_LOCALE",
+                                "Locale '" + code + "' is not configured."))));
+        if (!locale.enabled()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED,
+                    "Entry data is invalid.",
+                    List.of(new FieldError("locale", "LOCALE_DISABLED",
+                            "Locale '" + code + "' is disabled.")));
         }
     }
 

@@ -188,18 +188,20 @@ no absolute path appears in any response (asserted).
 
 **Depends on:** Phase 5 (entries), Phase 6 (public media URLs).
 
+**Status: complete — awaiting review.** Implementation report in §15.
+
 **Deliverables**
 - `publishing/`: status machine, submit/approve/reject/publish/unpublish/archive,
   scheduling service + `@Scheduled` worker, review queue and scheduled list endpoints,
   `published_data` snapshotting, `entry_versions` on publish.
-- `delivery/`: public API (content types, documents by slug, locales, menus, settings),
-  field allowlist, query limits, ETag, caching headers.
+- `delivery/`: public API (content types, documents by slug, locales), field allowlist,
+  query limits, ETag, caching headers. Public menu/settings routes are deferred to Phase 8.
 - `locale/`: locale CRUD with fallback rules.
 - `V7__publishing.sql`.
 - Tests: every valid and invalid transition, self-approval rule, double publish is
   idempotent, scheduler publishes due entries exactly once under two concurrent ticks,
   cancel/reschedule, public API hides drafts/scheduled/archived, unpublished slug 404,
-  field allowlist cannot widen, complexity limits, locale fallback.
+  field allowlist cannot widen, complexity limits, locale fallback, V6→V7 preservation.
 
 **Gate:** a full lifecycle test (create → edit → submit → approve → publish → edit
 draft → public still serves old snapshot → republish → public serves new snapshot).
@@ -770,3 +772,75 @@ was created and `fk_entry_media_refs_asset` is validated.
    documented races; there is no distributed lock for the cleanup scheduler.
 6. **No persistent activity log.** Forced deletion emits a structured security/audit
    event; the `activity_logs` read model remains Phase 8 as planned.
+
+---
+
+## 15. Phase 7 report (2026-12-07)
+
+**Status: complete — awaiting review.** `./mvnw -B verify` → **BUILD SUCCESS**, **227 tests**
+(40 unit + 187 Testcontainers integration), 0 failures, 0 errors, 0 skipped.
+
+| Deliverable | Result |
+| --- | --- |
+| `publishing/` module | Done — JDBC row-lock repository, single transactional state machine, review/approve/reject, publish/unpublish/archive, schedule/cancel/reschedule, paged review/scheduled lists and manual scheduler; entry does not depend on publishing |
+| `V7__publishing.sql` | Done — append-only; `review_reason`, published-slug/due/published-revision/locale-fallback indexes and locale-code check; V5 publication columns preserved rather than recreated; V1–V6 untouched |
+| Snapshots and revisions | Done — publish copies `data` to `published_data` and appends one immutable `published = true` revision in one transaction; repeated publish with unchanged data is a no-op; draft-only retention keeps the last 50 and never deletes a published revision |
+| Scheduler | Done — `@Scheduled` fixed delay default 30s, configurable/enabled by property, batch 100, per-entry transaction, row lock plus due/status re-check, per-entry failure isolation and safe logging; manual `publishing:manage` tick |
+| `delivery/` module | Done — dedicated read-only repository selecting only `published_data` for `status = PUBLISHED`; public types/documents/locales, public-field allowlist, bounded populate/filter/sort/page, ETag/304 and `Cache-Control: public, max-age=60` |
+| Rich-text sanitization | Done — jsoup 1.18.3 conservative allowlist at response time, recursive through component/dynamic-zone values; stored JSONB/revisions unchanged and asserted |
+| `locale/` module | Done — admin CRUD (`settings:read`/`settings:update`), code/direction/self-fallback/cycle validation, disable semantics, deletion guards with row locks, public enabled-locale list and bounded cycle-safe document fallback |
+| Events | Done — after-commit lifecycle events for submit/approve/reject/publish/unpublish/archive/schedule/cancel/reschedule; no event on rollback; activity-log and webhook consumers remain Phase 8 |
+| Documentation | Done — API, database, security, structure, plan, README/development and `docs/PUBLISHING.md`; menu/settings public routes explicitly deferred |
+
+**Endpoints and permissions**
+
+| Endpoint | Permission |
+| --- | --- |
+| `POST /api/v1/admin/publishing/entries/{id}/submit` | `content:update` |
+| `POST .../{id}/approve` | `content:approve` or `publishing:approve` (+ self-approval rule) |
+| `POST .../{id}/reject` | `publishing:approve` |
+| `POST .../{id}/publish` | `content:publish` or `publishing:publish` |
+| `POST .../{id}/unpublish` | `content:publish` |
+| `POST .../{id}/archive` | `content:update` |
+| `POST .../{id}/schedule`, `DELETE .../{id}/schedule` | `content:publish` |
+| `GET .../review-queue`, `GET .../scheduled` | `publishing:read` |
+| `POST .../run-scheduler` | `publishing:manage` |
+| `GET /api/v1/admin/locales` | `settings:read` |
+| `POST/PATCH/DELETE /api/v1/admin/locales...` | `settings:update` |
+
+Every admin handler has an explicit `@PreAuthorize`; the reflection test discovers the
+new controllers, and MockMvc tests cover anonymous 401/403 and insufficient permissions.
+
+**Tests added (18).** `PublishingIT` (11): full lifecycle, every state/action combination,
+self-approval, rejection reason persistence, publish idempotency, stable snapshot,
+republish, scheduler due/future/cancel/reschedule/failure isolation, two concurrent ticks
+publish exactly once, concurrent manual publishes and authorization. `LocaleIT` (3): CRUD,
+invalid code/direction/self-fallback/cycle, in-use/default deletion guards, disabled
+locale entry rejection and permissions. `PublicDeliveryIT` (3): public isolation and
+field allowlist, sanitization with stored JSONB unchanged, ETag/304, pagination/filter
+limits, disabled type/archive/unpublish and locale fallback. One V6→V7 case in
+`ContentModelMigrationIT`. `HealthControllerIT` was updated only because
+`/api/v1/public/**` is now deliberately anonymous; its admin catch-all assertion still
+requires 401.
+
+**Migration verification.** `FlywayMigrationIT` reaches V7 from a clean database and
+asserts the applied order `1,2,4,5,6,7`. `ContentModelMigrationIT` now upgrades V1+V2/V4/V5
+through V7 and adds a V6→V7 case that preserves a published snapshot, status and published
+revision while checking the new column, four indexes and locale constraint. No V1–V6 file
+was edited. The dev database was not migrated in this phase; migration tests use isolated
+schemas and a fresh Testcontainers database.
+
+### 15.1 Known limitations (Phase 7)
+
+1. **Public menus and settings are deferred to Phase 8.** `/api/v1/public/menus/{uid}` and
+   `/api/v1/public/settings` are not registered; no fake projection is served.
+2. **No persistent activity log or webhooks.** Events are emitted after commit and logged;
+   durable audit rows and delivery retries are Phase 8.
+3. **No API-client scopes/rate-limit tier on public reads.** All public routes are anonymous;
+   bearer client authentication is Phase 8.
+4. **No preview of unpublished content.** The public surface never accepts a draft token.
+5. **ETag is publication metadata, not a content hash.** Republish changes it; direct SQL
+   edits outside the publishing service are unsupported.
+6. **Scheduler batch is 100 entries per tick** and relies on PostgreSQL row locks rather
+   than a distributed scheduler. Multiple instances are safe for duplicate suppression,
+   but there is no Redis/queue lock.

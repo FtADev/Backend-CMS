@@ -80,6 +80,10 @@ Secrets are never committed; `.env` is ignored and only `.env.example` is tracke
 | `http://localhost:8080/api/v1/admin/users` | `users:*` | User administration, activation and session revocation |
 | `http://localhost:8080/api/v1/admin/roles` | `roles:*` | Role CRUD and permission replacement |
 | `http://localhost:8080/api/v1/admin/permissions` | `roles:read` | Assignable permission catalog |
+| `http://localhost:8080/api/v1/admin/publishing/review-queue` | `publishing:read` | Entries awaiting review |
+| `http://localhost:8080/api/v1/admin/locales` | `settings:read` | Locale configuration |
+| `http://localhost:8080/api/v1/public/content-types` | public | Public content types and fields |
+| `http://localhost:8080/api/v1/public/locales` | public | Enabled locales |
 | `http://localhost:8080/actuator/health` | public | Minimal liveness/readiness |
 
 Everything else is authenticated by default; `@PreAuthorize` adds the permission gate.
@@ -130,6 +134,12 @@ Cookie-authenticated writes need both the `XSRF-TOKEN` cookie and the matching
 
 Integration tests share one PostgreSQL container per JVM and start it in a static
 initializer. If Docker is not running the suite fails; it is never skipped.
+
+The test profile disables the automatic publication scheduler (`cms.publishing.scheduler-enabled=false`)
+so fixtures do not race background ticks. Scheduler tests call the scheduler bean
+directly. For local debugging, the scheduler can be disabled with
+`CMS_PUBLISHING_SCHEDULER_ENABLED=false` and invoked through
+`POST /api/v1/admin/publishing/run-scheduler` (`publishing:manage`).
 
 ---
 

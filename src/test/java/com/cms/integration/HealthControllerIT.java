@@ -49,8 +49,11 @@ class HealthControllerIT extends AbstractIntegrationTest {
     }
 
     @Test
-    void unknownRouteReturnsNotFoundEnvelopeWhenAuthenticatedRouteIsUnknown() throws Exception {
-        mockMvc.perform(get("/api/v1/public/does-not-exist"))
-                .andExpect(status().isUnauthorized());
+    void unknownAdminRouteStillRequiresAuthentication() throws Exception {
+        // /api/v1/public/** is deliberately anonymous in Phase 7, so use an unknown
+        // admin path to assert the catch-all authentication rule.
+        mockMvc.perform(get("/api/v1/admin/does-not-exist"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"));
     }
 }

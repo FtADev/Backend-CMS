@@ -71,7 +71,8 @@ class AdminEndpointAuthorizationIT extends AbstractIntegrationTest {
                 .toList())
                 .as("reflection covers health, identity and content-model controllers")
                 .contains("HealthController", "RoleController", "UserAdminController",
-                        "ContentTypeController", "ComponentController", "EntryController");
+                        "ContentTypeController", "ComponentController", "EntryController",
+                        "PublishingController", "LocaleController");
     }
 
     private static List<String> requestPaths(java.lang.reflect.AnnotatedElement element) {

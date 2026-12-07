@@ -350,26 +350,32 @@ scheduled job after 30 days past `expires_at`.
 ### 11.1 Exposure rules
 
 - `/api/v1/public/**` reads **only** `entries.published_data` for rows with
-  `status = PUBLISHED` and `published_at <= now()`. Draft, in-review, scheduled and
-  archived content is invisible; archived previously-published content is also hidden.
+  `status = PUBLISHED` and a non-null snapshot. Draft, in-review, scheduled and archived
+  content is invisible; archived previously-published content is also hidden. The
+  delivery SQL never selects `entries.data`.
 - Never exposed: `author_id`, internal status, `created_at`/`updated_at` of drafts,
   revision history, unpublished translations, internal notes, media storage paths,
   permission or user data.
 - Response field set = fields declared `public_read = true` on the content type
   (default true; admins can hide fields). `?fields=` may **narrow** that set; it can
-  never widen it. Unknown or non-public field names → `400 UNKNOWN_FIELD`.
-- Relations are expanded only one level by default (`?populate=author`), max depth 2,
-  max 5 populated relations per request, each capped at 25 items.
-- Pagination: `page` ≥ 0, `size` 1..100 (default 25). `sort` limited to
-  `published_at`, `created_at`, `slug`, `title` and declared sortable fields.
-- Filters: only declared fields, only the operators in §7.4 of PROJECT_STRUCTURE.md;
-  at most 10 filter clauses and 5 values per `in`. Violations → 400
-  `QUERY_TOO_COMPLEX`.
-- Responses are `Cache-Control: public, max-age=60` for collection reads and
-  `public, max-age=300` for single documents, with an `ETag` derived from the
-  published revision. Admin responses are always `Cache-Control: no-store`.
+  never widen it. Unknown or non-public field names → `400 VALIDATION_FAILED` with a
+  `fields[]` entry.
+- Relations are expanded only when requested (`?populate=author`), max 5 public relation
+  fields per request, each capped at 25 items, with a bounded recursion depth (5).
+- Pagination: `page` ≥ 1, `size` 1..100 (default 25). `sort` is limited to `publishedAt`,
+  `title`, `slug` (plus a deterministic id tiebreaker).
+- Filters: only public fields, only `eq/ne/in/gt/gte/lt/lte/contains/exists`; at most
+  10 clauses and 50 `in` values. Invalid fields/operators/operands → 400; values are
+  bound parameters and JSONB numeric comparisons are type-guarded.
+- Public collection and document responses are `Cache-Control: public, max-age=60` with
+  an `ETag` derived from the page's published revisions / the document's publication
+  revision; matching `If-None-Match` answers `304`. Admin responses remain
+  `Cache-Control: no-store`.
 - 404 (not 403) for unpublished or non-existent slugs, so the API does not reveal the
-  existence of drafts.
+  existence of drafts. An explicit disabled/unknown `locale` is also 404; a missing
+  document in an enabled locale follows a cycle-safe fallback chain (max 8 hops) and
+  reports the actual locale in `Content-Language` and the document body. Collections do
+  not substitute a different locale for an empty result.
 
 ### 11.2 Public endpoints (exhaustive)
 
@@ -380,8 +386,8 @@ scheduled job after 30 days past `expires_at`.
 | GET | `/api/v1/public/{apiId}` |
 | GET | `/api/v1/public/{apiId}/{slug}` |
 | GET | `/api/v1/public/locales` |
-| GET | `/api/v1/public/menus/{uid}` |
-| GET | `/api/v1/public/settings` |
+| GET | `/api/v1/public/menus/{uid}` — **deferred to Phase 8** |
+| GET | `/api/v1/public/settings` — **deferred to Phase 8** |
 
 `{apiId}` must match a content type whose `kind = COLLECTION` (or `SINGLE`, which
 returns the single published document) and `public_api_enabled = true`. Anything else
@@ -487,15 +493,19 @@ is 404.
   Administrators are trusted authors, and rewriting stored content would silently change
   what an editor approved.
 - The `delivery` module **sanitizes every HTML value before it leaves
-  `/api/v1/public/**`**, using an allowlist sanitizer (jsoup, added in Phase 7). Scripts,
-  event-handler attributes, `javascript:` URLs, `iframe`/`object`/`embed` and
-  expression-bearing inline styles are removed. Sanitization happens at read time, so it
-  also covers content published before a sanitizer rule was added.
+  `/api/v1/public/**`**, using jsoup 1.18.3 and a conservative relaxed allowlist. Scripts,
+  event-handler attributes, `javascript:`/`data:` URLs, `iframe`/`object`/`embed`,
+  `form`/`input` and expression-bearing inline styles are removed; safe headings,
+  paragraphs, lists, links, emphasis and tables are retained. The pass is recursive for
+  component and dynamic-zone values. Sanitization happens at read time, so it also covers
+  content published before a sanitizer rule was added, and it never writes back to
+  `data`, `published_data` or a revision.
 - The API always answers JSON; it never serves CMS content as `text/html`. Rendering
   applications keep their own CSP, and the API does not guarantee the safety of
   third-party embeds inside otherwise-allowed markup.
-- A unit test in Phase 7 asserts a script payload is neutralized on the public response
-  while the stored JSONB is unchanged.
+- `PublicDeliveryIT` asserts script tags, event handlers, `javascript:` links and unsafe
+  embeds/styles are neutralized on the public response while the stored JSONB is
+  byte-for-byte unchanged.
 
 ---
 
@@ -510,11 +520,13 @@ Phase 2 (in-memory, single instance), moved to Redis later with the same limits:
 | `POST /auth/refresh` per IP | 60 / 5 min |
 | `POST /auth/forgot-password` per IP | 5 / 15 min |
 | `POST /auth/forgot-password` per email | 3 / 60 min |
-| Public API per IP | 300 / min |
-| Public API per API client | 1200 / min |
-| Media upload per user | 60 / hour |
+| Public API per IP | **deferred to Phase 8** |
+| Public API per API client | **deferred to Phase 8** |
+| Media upload per user | **deferred to Phase 8** |
 
-Responses: `429 RATE_LIMITED` with `Retry-After`. The limiter uses a bounded map with
+Only the authentication buckets are implemented in Phase 2. Public API/API-client rate
+limits depend on Phase 8 client scopes; Phase 7 enforces page, field, populate, filter and
+sort bounds instead. Responses: `429 RATE_LIMITED` with `Retry-After`. The limiter uses a bounded map with
 periodic eviction; it never blocks on external I/O and never stores raw IPs (salted
 SHA-256 keys only).
 
