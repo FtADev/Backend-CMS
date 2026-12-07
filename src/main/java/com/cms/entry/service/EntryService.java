@@ -1,5 +1,6 @@
 package com.cms.entry.service;
 
+import com.cms.common.event.Events;
 import com.cms.common.exception.ApiException;
 import com.cms.common.exception.ErrorCode;
 import com.cms.common.response.FieldError;
@@ -83,6 +84,7 @@ public class EntryService {
     private final ObjectMapper objectMapper;
     private final EntryProperties properties;
     private final MediaReferencePort mediaReferences;
+    private final Events events;
 
     public EntryService(EntryRepository entries,
                         EntryVersionRepository versions,
@@ -96,7 +98,8 @@ public class EntryService {
                         EntryMapper mapper,
                         ObjectMapper objectMapper,
                         EntryProperties properties,
-                        MediaReferencePort mediaReferences) {
+                        MediaReferencePort mediaReferences,
+                        Events events) {
         this.entries = entries;
         this.versions = versions;
         this.relationRows = relationRows;
@@ -110,6 +113,7 @@ public class EntryService {
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.mediaReferences = mediaReferences;
+        this.events = events;
     }
 
     @Transactional(readOnly = true)
@@ -200,6 +204,8 @@ public class EntryService {
         snapshot(entry, schema, actor, request.note(), 1);
         relationRows.replaceRelations(entry.getId(), outcome.relations());
         relationRows.replaceMediaRefs(entry.getId(), outcome.mediaRefs());
+        events.record("entry.created", "entry", entry.getId(), "Entry created",
+                Map.of("type", schema.uid(), "locale", entry.getLocale()));
         return mapper.toResponse(entry, schema.uid());
     }
 
@@ -228,6 +234,9 @@ public class EntryService {
         snapshot(entry, schema, actor, request.note(), versions.maxVersion(entry.getId()) + 1);
         relationRows.replaceRelations(entry.getId(), outcome.relations());
         relationRows.replaceMediaRefs(entry.getId(), outcome.mediaRefs());
+        events.record("entry.updated", "entry", entry.getId(), "Entry updated",
+                Map.of("type", schema.uid(), "locale", entry.getLocale(),
+                        "version", entry.getVersion()));
         return mapper.toResponse(entry, schema.uid());
     }
 
@@ -241,6 +250,8 @@ public class EntryService {
                     "Entry is referenced by " + references
                             + " relation(s). Remove those relations before deleting it.");
         }
+        events.record("entry.deleted", "entry", entry.getId(), "Entry deleted",
+                Map.of("locale", entry.getLocale()));
         entries.delete(entry);
         entries.flush();
     }

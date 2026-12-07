@@ -405,6 +405,16 @@ is 404.
   client not revoked. Failures are 401 with the standard envelope and are logged.
 - `last_used_at` updates at most once per 60 s per client to avoid a write per request.
 - API client tokens are unrelated to user JWTs: they never authenticate admin routes.
+- Implemented in `security.filter.PublicApiFilter`, registered before `CsrfFilter` and
+  only on `/api/v1/public/**`. It never reads a cookie, so cookie CSRF/Origin behaviour is
+  unchanged; a cookie session continues to require the CSRF token. A bearer request is
+  authenticated by the client only.
+- Route scopes: menus → `menus:read`, settings → `settings:read`, everything else →
+  `content:read`. `content:preview` is in the catalog but no public route consumes it.
+- Fail closed: a malformed scheme, an invalid/expired/inactive/revoked token answers `401`
+  and the request stops; it never falls through as anonymous. A missing scope is `403`.
+- Rate limiting counts a request once — authenticated clients in the client bucket,
+  anonymous calls in the per-IP bucket.
 
 ---
 
@@ -426,10 +436,20 @@ is 404.
   delivery time. Only the prefix `whsec_xxxxxxxx` is exposed by the API.
 - Payloads contain public identifiers and event names only — no secrets, no user data
   beyond ids already public, no draft content.
-- Delivery is asynchronous (`@Async` bounded executor, queue size limit); failures are
-  retried with exponential backoff (1 m, 5 m, 15 m, 1 h; max 5 attempts) and recorded
-  in `webhook_deliveries`. History is capped per endpoint (last 100) with retention
-  pruning after 30 days.
+- Delivery is durable, not an in-memory `@Async` queue: a transactional listener writes
+  one `webhook_deliveries` row per matching endpoint **inside the business transaction**
+  (rollback leaves no work), and a bounded worker claims due rows with
+  `UPDATE … SKIP LOCKED` plus a lease, so two instances cannot send the same attempt. HTTP
+  I/O runs outside any transaction and the outcome is written in a separate short
+  transaction.
+- Failures retry after 1 m, 5 m, 15 m and 1 h; attempt 5 is terminal (`next_retry_at`
+  becomes `NULL`). History is capped at the newest 100 rows per endpoint and pruned after
+  30 days. Redelivery creates a new linked row (`parent_delivery_id`) and never rewrites
+  history. Successful deliveries are never retried.
+- The TLS connection is pinned to the validated IP while hostname verification/SNI still
+  apply, so a DNS answer that changes between validation and connect cannot redirect the
+  request. `cms.webhooks.trust-all-tls` and `allow-private-targets` exist for the test
+  suite only and fail startup under the `prod` profile.
 - `2xx` = success; every other status, timeout and connection error is a failure.
   Response bodies are never stored.
 
@@ -520,15 +540,24 @@ Phase 2 (in-memory, single instance), moved to Redis later with the same limits:
 | `POST /auth/refresh` per IP | 60 / 5 min |
 | `POST /auth/forgot-password` per IP | 5 / 15 min |
 | `POST /auth/forgot-password` per email | 3 / 60 min |
-| Public API per IP | **deferred to Phase 8** |
-| Public API per API client | **deferred to Phase 8** |
-| Media upload per user | **deferred to Phase 8** |
+| Public API per IP | 120 / 1 min (`CMS_RATE_LIMIT_PUBLIC_PER_IP`) |
+| Public API per API client | 600 / 1 min (`CMS_RATE_LIMIT_PUBLIC_PER_CLIENT`) |
+| Media upload per user | 30 / 1 min (`CMS_RATE_LIMIT_MEDIA_PER_USER`) |
 
-Only the authentication buckets are implemented in Phase 2. Public API/API-client rate
-limits depend on Phase 8 client scopes; Phase 7 enforces page, field, populate, filter and
-sort bounds instead. Responses: `429 RATE_LIMITED` with `Retry-After`. The limiter uses a bounded map with
-periodic eviction; it never blocks on external I/O and never stores raw IPs (salted
-SHA-256 keys only).
+All three Phase 8 buckets are implemented in the bounded in-memory `RateLimiter`
+(`cms.rate-limit.*`): a fixed-window counter in a map capped at `max-entries` (default
+10 000) with scheduled eviction. It never blocks on external I/O and never stores raw IPs
+(salted SHA-256 keys only).
+
+**Single-instance limitation:** limits are per application instance until the Redis plan is
+executed. With N instances the effective limit is up to N × the configured value. This is
+documented in `docs/REDIS_PLAN.md` and must be reflected in any multi-instance deployment.
+
+A public request is counted in exactly one bucket — the API-client bucket when a valid
+token authenticated the call, otherwise the per-IP bucket — so a client token never
+double-counts against the IP limit. Media uploads are counted per authenticated user only
+after the request is authorized. Responses: `429 RATE_LIMITED` with `Retry-After`; admin
+routes are not subject to these buckets.
 
 Implementation split (Phase 2): per-IP buckets run in `AuthRateLimitFilter` before the
 CSRF filter; per-email buckets (login lockout, forgot-password) run inside the services
@@ -711,3 +740,36 @@ Decisions taken while implementing this specification; nothing here weakens a co
 8. **Legacy metadata is opaque.** `legacy` string maps are stored and returned verbatim
    (bounded to 50 entries per schema/field, keys ≤ 64 and values ≤ 2000 characters) and
    are never evaluated, used for authorization, or concatenated into SQL.
+
+---
+
+## 20. Phase 8 implementation notes
+
+1. **API-client filter ordering.** `PublicApiFilter` is registered before `CsrfFilter` and
+   only on `/api/v1/public/**`. It never reads a session cookie, never writes the security
+   context for admin paths, and answers `401`/`403` itself with the standard envelope, so a
+   bad bearer token cannot degrade to anonymous. Scope mapping is path-based:
+   menus → `menus:read`, settings → `settings:read`, otherwise `content:read`.
+2. **Fail-closed token checks.** `ApiClientTokens` validates the exact format, length-bounds
+   the input, looks up by public id and compares SHA-256 hex strings with
+   `MessageDigest.isEqual`. Status, expiry and revocation are checked before the scope.
+   `last_used_at` is written at most once per 60 s per client.
+3. **Webhook delivery durability.** The outbox write happens in the business transaction;
+   the worker claims with `SKIP LOCKED` plus a lease (`claimed_until`) and increments
+   `attempt` at claim time. HTTP happens outside the transaction and the result is written
+   in a separate short transaction. A restart cannot lose a pending row.
+4. **Webhook TLS pinning.** `SsrfGuard` returns the validated addresses; `WebhookSender`
+   connects to a pinned address while hostname verification/SNI still apply, so DNS
+   rebinding between validation and connect cannot redirect the request. Redirects are
+   disabled. Test-only flags (`trust-all-tls`, `allow-private-targets`) fail startup in
+   `prod`.
+5. **Activity durability.** `ActivityRecorder` is a synchronous transactional listener:
+   the audit row commits or rolls back with the business change. Metadata is recursively
+   redacted and bounded before persistence; only a salted IP hash and request id are kept.
+6. **Rate-limit accounting.** A public request is counted once — in the client bucket when
+   a valid token authenticated it, otherwise in the IP bucket. Admin routes are never
+   subject to these buckets. Memory is bounded by `cms.rate-limit.max-entries` with
+   scheduled eviction. Limits are per instance until Redis is introduced.
+7. **OpenAPI export.** `docs/openapi.json` is generated by `OpenApiIT` from the running
+   application document and asserted to contain every controller path; it is not
+   hand-maintained.

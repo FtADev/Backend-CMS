@@ -1,5 +1,6 @@
 package com.cms.security.ratelimit;
 
+import com.cms.config.properties.RateLimitProperties;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
@@ -13,7 +14,8 @@ class RateLimiterTest {
 
     @Test
     void allowsUpToTheLimitThenRejects() {
-        RateLimiter limiter = new RateLimiter(Clock.fixed(Instant.parse("2026-01-01T10:00:00Z"), ZoneOffset.UTC));
+        RateLimiter limiter = new RateLimiter(
+                Clock.fixed(Instant.parse("2026-01-01T10:00:00Z"), ZoneOffset.UTC), properties());
 
         assertThat(limiter.tryAcquire("login", "key", 2, Duration.ofMinutes(5))).isTrue();
         assertThat(limiter.tryAcquire("login", "key", 2, Duration.ofMinutes(5))).isTrue();
@@ -24,13 +26,17 @@ class RateLimiterTest {
     @Test
     void windowResets() {
         MutableClock clock = new MutableClock(Instant.parse("2026-01-01T10:00:00Z"));
-        RateLimiter limiter = new RateLimiter(clock);
+        RateLimiter limiter = new RateLimiter(clock, properties());
 
         assertThat(limiter.tryAcquire("login", "key", 1, Duration.ofMinutes(5))).isTrue();
         assertThat(limiter.tryAcquire("login", "key", 1, Duration.ofMinutes(5))).isFalse();
 
         clock.advance(Duration.ofMinutes(6));
         assertThat(limiter.tryAcquire("login", "key", 1, Duration.ofMinutes(5))).isTrue();
+    }
+
+    private static RateLimitProperties properties() {
+        return new RateLimitProperties(null, null, null, null, null, null, null, null);
     }
 
     private static final class MutableClock extends Clock {

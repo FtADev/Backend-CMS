@@ -1,5 +1,6 @@
 package com.cms.role.service;
 
+import com.cms.common.event.Events;
 import com.cms.common.exception.ApiException;
 import com.cms.common.exception.ErrorCode;
 import com.cms.common.response.FieldError;
@@ -40,17 +41,20 @@ public class RoleService {
     private final PermissionGrantService permissionGrants;
     private final GrantGuard grantGuard;
     private final UserAccountService userAccounts;
+    private final Events events;
 
     public RoleService(RoleRepository roleRepository,
                        RoleQueryService roles,
                        PermissionGrantService permissionGrants,
                        GrantGuard grantGuard,
-                       UserAccountService userAccounts) {
+                       UserAccountService userAccounts,
+                       Events events) {
         this.roleRepository = roleRepository;
         this.roles = roles;
         this.permissionGrants = permissionGrants;
         this.grantGuard = grantGuard;
         this.userAccounts = userAccounts;
+        this.events = events;
     }
 
     @Transactional(readOnly = true)
@@ -91,6 +95,8 @@ public class RoleService {
                 false);
         roleRepository.saveAndFlush(role);
         permissionGrants.replace(role.getId(), keys);
+        events.record("role.created", "role", code, "Role created",
+                Map.of("permissions", keys.size()));
         return toResponse(role, keys, 0);
     }
 
@@ -108,6 +114,8 @@ public class RoleService {
         role.rename(request.name().trim(), descriptionOrNull(request.description()));
         roleRepository.saveAndFlush(role);
         permissionGrants.replace(role.getId(), keys);
+        events.record("role.updated", "role", code, "Role permissions updated",
+                Map.of("permissions", keys.size()));
         return toResponse(role, keys, userAccounts.countByRoleId(role.getId()));
     }
 
@@ -124,6 +132,7 @@ public class RoleService {
         try {
             roleRepository.delete(role);
             roleRepository.flush();
+            events.record("role.deleted", "role", code, "Role deleted");
         } catch (DataIntegrityViolationException ex) {
             throw new ApiException(ErrorCode.ROLE_IN_USE,
                     "Role '" + code + "' is assigned to users and cannot be deleted.");

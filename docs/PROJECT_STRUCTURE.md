@@ -173,7 +173,7 @@ activity logs and webhooks remain Phase 8 consumers.
 | `entry` | Entry CRUD, JSONB values, schema-driven validation, relations, media references, revisions | Publish, unpublish, or schedule |
 | `media` | File writes/reads on disk, metadata, reference counting, delete policy | Serve admin-only bytes through the public path |
 | `publishing` | Status machine, review/approval, scheduled publication, published snapshot | Own entry editing |
-| `delivery` | Read-only public projections of published snapshots (public menu/settings routes deferred to Phase 8) | Read `entry.data`, drafts, or admin metadata |
+| `delivery` | Read-only public projections of published snapshots | Read `entry.data`, drafts, or admin metadata |
 | `locale` | Locale catalog, default/fallback rules, enable/disable | Translate values |
 | `menu` | Menu definitions and nested items per locale | Resolve entry links into full documents |
 | `settings` | Singleton global settings | Store secrets |
@@ -451,3 +451,6 @@ src/test/java/com/cms/
 | `security` only | plus `auth` module | Keeping credential/token flows out of `security` prevents the security config package from growing into a service layer and keeps token logic testable in isolation. |
 | — | added `delivery` module | Enforces the Admin/Public API split structurally, not by convention. |
 | — | `activitylog` and `webhook` fed by application events | Prevents write-path coupling and keeps request latency independent of webhook I/O. |
+| Event bus as an interface | `common.event.ActivityEvent` + `Events` | Business modules publish a small shared record and never import `activitylog` or `webhook`. The activity recorder and webhook outbox are synchronous transactional listeners, so a committed change always has its audit row and outbox entry, and a rollback leaves neither. |
+| JDBC repositories for Phase 8 modules | `settings`, `menu`, `apiclient`, `webhook`, `activitylog` use `JdbcTemplate`, not JPA entities | `text[]`, `bytea`, `jsonb` payloads and `SKIP LOCKED` claims are clearer in SQL, and avoiding new Hibernate mappings keeps `ddl-auto=validate` simple. Existing JPA modules are unchanged. |
+| Public API security | `security.filter.PublicApiFilter` before `CsrfFilter`, `/api/v1/public/**` only | API-client bearer auth must never touch admin routes or cookie CSRF. The filter never reads cookies and fails closed on a bad token. |

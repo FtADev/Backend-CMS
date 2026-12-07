@@ -19,7 +19,9 @@ class FlywayMigrationIT extends AbstractIntegrationTest {
                     "refresh_tokens", "password_reset_tokens",
                     "content_types", "content_type_fields", "content_type_versions",
                     "locales", "entries", "entry_versions", "entry_relations", "entry_media_refs",
-                    "media_assets");
+                    "media_assets",
+                    "menus", "menu_items", "api_clients", "webhook_endpoints",
+                    "webhook_deliveries", "activity_logs");
 
     @Autowired
     private Flyway flyway;
@@ -31,11 +33,11 @@ class FlywayMigrationIT extends AbstractIntegrationTest {
     void allMigrationsAreAppliedInOrder() {
         var current = flyway.info().current();
         assertThat(current).isNotNull();
-        assertThat(current.getVersion().getVersion()).isEqualTo("7");
+        assertThat(current.getVersion().getVersion()).isEqualTo("8");
         assertThat(current.getState()).isEqualTo(MigrationState.SUCCESS);
         assertThat(flyway.info().applied())
                 .extracting(info -> info.getVersion().getVersion())
-                .containsExactly("1", "2", "4", "5", "6", "7");
+                .containsExactly("1", "2", "4", "5", "6", "7", "8");
         assertThat(flyway.info().applied())
                 .allSatisfy(info -> assertThat(info.getState()).isEqualTo(MigrationState.SUCCESS));
     }
@@ -81,10 +83,25 @@ class FlywayMigrationIT extends AbstractIntegrationTest {
 
     @Test
     void settingsSingletonIsSeededOnce() {
-        assertThat(count("settings")).isEqualTo(1);
-        String workspace = jdbcTemplate.queryForObject("select workspace_name from settings where id = 1",
-                String.class);
-        assertThat(workspace).isEqualTo("Forma");
+        // Seed data is asserted on its own fresh schema: other integration suites update the
+        // shared settings row, so the shared database is not a reliable seed snapshot.
+        String schema = "seed_check_" + java.util.UUID.randomUUID().toString()
+                .replace("-", "").substring(0, 10);
+        try {
+            Flyway.configure()
+                    .dataSource(java.util.Objects.requireNonNull(jdbcTemplate.getDataSource()))
+                    .schemas(schema).defaultSchema(schema)
+                    .locations("classpath:db/migration")
+                    .load().migrate();
+
+            assertThat(jdbcTemplate.queryForObject(
+                    "select count(*) from " + schema + ".settings", Integer.class)).isEqualTo(1);
+            String workspace = jdbcTemplate.queryForObject(
+                    "select workspace_name from " + schema + ".settings where id = 1", String.class);
+            assertThat(workspace).isEqualTo("Forma");
+        } finally {
+            jdbcTemplate.execute("drop schema if exists " + schema + " cascade");
+        }
     }
 
     @Test

@@ -39,6 +39,7 @@ public class PasswordResetService {
     private final RateLimiter rateLimiter;
     private final ApplicationEventPublisher events;
     private final SecurityLogger securityLogger;
+    private final com.cms.common.event.Events audit;
     private final SecurityProperties.Reset properties;
 
     public PasswordResetService(UserAccountService userAccounts,
@@ -49,6 +50,7 @@ public class PasswordResetService {
                                 RateLimiter rateLimiter,
                                 ApplicationEventPublisher events,
                                 SecurityLogger securityLogger,
+                                com.cms.common.event.Events audit,
                                 SecurityProperties properties) {
         this.userAccounts = userAccounts;
         this.refreshTokens = refreshTokens;
@@ -58,6 +60,7 @@ public class PasswordResetService {
         this.rateLimiter = rateLimiter;
         this.events = events;
         this.securityLogger = securityLogger;
+        this.audit = audit;
         this.properties = properties.reset();
     }
 
@@ -128,5 +131,6 @@ public class PasswordResetService {
         refreshTokens.revokeAllSessions(user.id(), RevokedReason.PASSWORD_CHANGED);
         tokens.invalidateOpenTokens(user.id(), Instant.now());
         securityLogger.passwordResetCompleted(user.id());
+        audit.record("auth.password_reset", "user", user.id(), "Password reset completed");
     }
 }

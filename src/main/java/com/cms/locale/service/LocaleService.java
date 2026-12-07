@@ -1,5 +1,6 @@
 package com.cms.locale.service;
 
+import com.cms.common.event.Events;
 import com.cms.common.exception.ApiException;
 import com.cms.common.exception.ErrorCode;
 import com.cms.common.response.FieldError;
@@ -35,12 +36,14 @@ public class LocaleService {
     private final LocaleAdminRepository locales;
     private final LocaleSettingsPort settings;
     private final LocaleReferenceCounter references;
+    private final Events events;
 
     public LocaleService(LocaleAdminRepository locales, LocaleSettingsPort settings,
-                         LocaleReferenceCounter references) {
+                         LocaleReferenceCounter references, Events events) {
         this.locales = locales;
         this.settings = settings;
         this.references = references;
+        this.events = events;
     }
 
     @Transactional(readOnly = true)
@@ -71,6 +74,7 @@ public class LocaleService {
         } catch (DataIntegrityViolationException ex) {
             throw new ApiException(ErrorCode.DUPLICATE_KEY, "Locale '" + code + "' already exists.");
         }
+        events.record("locale.created", "locale", code, "Locale " + code + " created");
         return toResponse(locale);
     }
 
@@ -115,6 +119,7 @@ public class LocaleService {
         locale.changeFallback(fallback);
         locale.changeEnabled(enabled);
         locales.saveAndFlush(locale);
+        events.record("locale.updated", "locale", code, "Locale " + code + " updated");
         return toResponse(locale);
     }
 
@@ -143,6 +148,7 @@ public class LocaleService {
         try {
             locales.delete(locale);
             locales.flush();
+            events.record("locale.deleted", "locale", code, "Locale " + code + " deleted");
         } catch (DataIntegrityViolationException ex) {
             throw new ApiException(ErrorCode.CONFLICT,
                     "Locale '" + code + "' is still referenced and cannot be deleted.");
@@ -219,6 +225,47 @@ public class LocaleService {
             }
         }
         return null;
+    }
+
+    /** Rejects an unknown or disabled locale for settings and menu writes. */
+    @Transactional(readOnly = true)
+    public void requireEnabledLocale(String code, String field) {
+        Optional<Locale> locale = locales.findById(code);
+        if (locale.isEmpty()) {
+            throw validation(field, "UNKNOWN_LOCALE", "Locale '" + code + "' does not exist.");
+        }
+        if (!locale.get().isEnabled()) {
+            throw validation(field, "LOCALE_DISABLED", "Locale '" + code + "' is disabled.");
+        }
+    }
+
+    /**
+     * The settings default/fallback pair adds one edge to the locale fallback graph.
+     * Reject the pair when that edge would close a cycle (identical codes are allowed,
+     * as seeded by V1) or when either locale is disabled.
+     */
+    @Transactional(readOnly = true)
+    public void requireSafeSettingsFallback(String defaultLocale, String fallbackLocale) {
+        if (defaultLocale.equals(fallbackLocale)) {
+            return;
+        }
+        Set<String> visited = new LinkedHashSet<>();
+        String current = fallbackLocale;
+        int hops = 0;
+        while (StringUtils.hasText(current) && hops++ < 32) {
+            if (!visited.add(current)) {
+                return;
+            }
+            if (current.equals(defaultLocale)) {
+                throw validation("fallbackLocale", "FALLBACK_CYCLE",
+                        "The settings fallback would create a locale fallback cycle.");
+            }
+            Optional<Locale> locale = locales.findById(current);
+            if (locale.isEmpty()) {
+                return;
+            }
+            current = locale.get().getFallbackCode();
+        }
     }
 
     private void validateFallback(String code, String fallback) {

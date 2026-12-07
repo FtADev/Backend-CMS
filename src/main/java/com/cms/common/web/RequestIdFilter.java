@@ -1,5 +1,6 @@
 package com.cms.common.web;
 
+import com.cms.common.util.Hashing;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -31,9 +32,13 @@ public class RequestIdFilter extends OncePerRequestFilter {
                 ? incoming
                 : UUID.randomUUID().toString();
 
+        String ipHash = Hashing.sha256Hex("cms-ip:" + request.getRemoteAddr());
+
         request.setAttribute(RequestContext.REQUEST_ID_ATTRIBUTE, requestId);
+        request.setAttribute(RequestContext.IP_HASH_ATTRIBUTE, ipHash);
         response.setHeader(RequestContext.REQUEST_ID_HEADER, requestId);
         RequestContext.setRequestId(requestId);
+        RequestContext.setIpHash(ipHash);
         try {
             chain.doFilter(request, response);
         } finally {

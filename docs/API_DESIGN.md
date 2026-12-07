@@ -463,13 +463,29 @@ locale names it as fallback, or while it is the settings default/fallback. Phase
 | GET | `/` | `menus:read` (`?locale=`) |
 | GET | `/{uid}` | `menus:read` |
 | POST | `/` | `menus:create` — `{uid?, name, description?, locale, items[]}` |
-| PUT | `/{uid}` | `menus:update` — replaces the item tree |
+| PUT | `/{uid}` | `menus:update` — full update; present fields replace, `items` replaces the tree |
 | DELETE | `/{uid}` | `menus:delete` |
 | PUT | `/{uid}/items` | `menus:update` — tree-only update |
 
-`MenuResponse {id, name, description, locale, items, updatedAt}` where `items` is the
-frontend's nested `MenuItem[]` (`{id,label,href,children[]}`) — flat DB rows assembled
-into a tree by the mapper. Depth ≤ 5, cyclic parents rejected.
+`MenuResponse {id, uid, name, description, locale, items, updatedAt, version}` where `items`
+is the frontend's nested `MenuItem[]` (`{id,label,href,entryId?,children[]}`) — flat rows
+assembled into a tree by the mapper. `entryId` is an optional additive binding to an entry.
+
+Rules enforced by the service (all inside the write transaction):
+
+- `uid` is stable and unique (`^[a-z0-9][a-z0-9-]{1,62}$`); it is not changed by PUT.
+- `locale` must be an enabled locale on create/update. Disabling a locale later keeps the
+existing menu readable; it is never silently deleted.
+- Depth ≤ 5, at most 500 items, no cycles, no duplicate item ids. A client-supplied id that
+is not a UUID is replaced server-side; ids must be unique within the submitted tree.
+- Labels ≤ 120, hrefs ≤ 500 and limited to a relative path, anchor or `http(s)` URL;
+`javascript:`, `data:` and control characters are rejected.
+- `entryId` must reference an existing entry and cannot cross into another menu's tree.
+- PUT `/{uid}` and PUT `/{uid}/items` accept an optional `version`; a stale value answers
+`409 CONCURRENT_MODIFICATION`. Absent `version` still serializes through the menu row lock.
+- Full-tree PUT is replacement semantics; tree-only PUT never touches name/description/locale.
+
+Public delivery: `GET /api/v1/public/menus/{uid}?locale=` (§15).
 
 ---
 
@@ -480,11 +496,24 @@ into a tree by the mapper. Depth ≤ 5, cyclic parents rejected.
 | GET | `/` | `settings:read` |
 | PUT | `/` | `settings:update` (full document) |
 
-Body/response is the frontend `WorkspaceSettings` verbatim:
-`{workspaceName, cmsName, timezone, adminEmail, defaultLocale, fallbackLocale,
-maxUploadMb, pageSize, maxPageSize, previewUrlTemplate}`.
-`pageSize`/`maxPageSize` are validated (`1..100`, `pageSize ≤ maxPageSize`) and used as
-the API defaults; `maxUploadMb` is enforced on top of the servlet multipart limit.
+Body/response is the frontend `WorkspaceSettings` document plus the locking version:
+`{version, workspaceName, cmsName, timezone, adminEmail, defaultLocale, fallbackLocale,
+maxUploadMb, pageSize, maxPageSize, previewUrlTemplate}`. PUT accepts an optional
+`version`; a stale value answers `409 CONCURRENT_MODIFICATION`. Without `version` the
+update is still serialized by the settings row lock.
+
+Validation: `pageSize`/`maxPageSize` are `1..100` with `pageSize ≤ maxPageSize` (and the
+system pagination cap of 100 still applies); `maxUploadMb` is positive and no larger than
+the servlet `max-file-size`; `timezone` must be a valid `ZoneId`; `adminEmail` a valid
+email; both locales must exist and be enabled, the fallback may not be the default's
+validator-invalid self-reference or create a cycle; `previewUrlTemplate` must be an
+`https` template containing `{slug}` and no credentials or host fragments that would
+enable SSRF. Unknown JSON keys are ignored, so arbitrary JSON cannot write columns.
+The effective `maxUploadMb` is read by the media service on every upload; workspace
+settings never store secrets.
+
+Public delivery: `GET /api/v1/public/settings` returns only
+`{workspaceName, cmsName, defaultLocale, fallbackLocale, timezone}`.
 
 ---
 
@@ -516,7 +545,19 @@ POST /api/v1/admin/api-clients
 logged. `tokenPrefix` matches the frontend's `tokenPrefix` field (display only).
 
 Scope catalog: `content:read`, `content:preview`, `media:read`, `menus:read`,
-`settings:read`.
+`settings:read`. Enforcement on the public surface:
+
+| Public path | Required scope |
+| --- | --- |
+| `/api/v1/public/menus/**` | `menus:read` |
+| `/api/v1/public/settings` | `settings:read` |
+| every other `/api/v1/public/**` | `content:read` |
+
+`content:preview` is accepted by the catalog but no public route consumes it: preview of
+unpublished content remains an admin-authenticated capability. `PATCH` accepts
+`status` = `Active` or `Inactive`; `DELETE` sets `REVOKED` and keeps the row. Expired,
+inactive, revoked or unknown clients answer `401`, a missing scope answers `403`, and a
+bearer token never authenticates an admin route.
 
 ---
 
@@ -534,9 +575,14 @@ Scope catalog: `content:read`, `content:preview`, `media:read`, `menus:read`,
 | POST | `/{id}/test` | `webhooks:manage` | sends a signed `ping` event |
 | POST | `/deliveries/{deliveryId}/redeliver` | `webhooks:manage` | |
 
-`WebhookResponse {id,name,url,events,enabled,secretPrefix,createdAt,
-deliveries:[{id,event,statusCode,succeeded,attemptedAt,error,attempt}]}` — exactly the
-frontend `Webhook`/`WebhookDelivery` shapes plus `attempt`.
+`WebhookResponse {id,name,url,events,enabled,secretPrefix,createdAt,lastSuccessAt,
+lastFailureAt,deliveries:[{id,event,statusCode,succeeded,attemptedAt,error,attempt,
+nextRetryAt,durationMs}],secret?}` — exactly the frontend `Webhook`/`WebhookDelivery`
+shapes plus delivery detail. `secret` is present only in the create and rotate-secret
+responses. `POST /{id}/test` enqueues a signed `ping` and answers `202 {deliveryId}`;
+`POST /deliveries/{deliveryId}/redeliver` enqueues a new attempt linked to the original
+(`parent_delivery_id`) so history is never mutated. Delivery, signing, retries and SSRF
+rules are in [WEBHOOKS.md](WEBHOOKS.md).
 
 Events: `content.created`, `content.updated`, `content.published`,
 `content.unpublished`, `content.deleted`, `media.uploaded`, `media.deleted`,
@@ -562,8 +608,10 @@ Headers: `X-Forma-Event`, `X-Forma-Delivery`, `X-Forma-Signature`.
 | GET | `/{id}` | `activity-logs:read` |
 
 `ActivityLogResponse {id, actorId, actorLabel, action, entityType, entityId, summary,
-metadata, createdAt}`. Read-only; no create/delete endpoints. Metadata is already
-redacted at write time.
+metadata, createdAt}`. Read-only; no create/delete endpoints (`405`). Metadata is already
+redacted at write time. `size` is 1–100 (default 25); the only accepted sort field is
+`createdAt` (`createdAt` or `createdAt,desc`), anything else is `400 INVALID_SORT`.
+`entityId` is a string, so locale codes are valid. See [ACTIVITY_LOGS.md](ACTIVITY_LOGS.md).
 
 ---
 
@@ -576,8 +624,8 @@ redacted at write time.
 | GET | `/{apiId}` | Collection documents: `?locale=&page&size&sort=&fields=&populate=&filter[field][op]=` |
 | GET | `/{apiId}/{slug}` | Single document by slug (or the only document for `SINGLE` types) |
 | GET | `/locales` | Enabled locales |
-| GET | `/menus/{uid}` | **Deferred to Phase 8** with the `menu` module |
-| GET | `/settings` | **Deferred to Phase 8** with the `settings` module |
+| GET | `/menus/{uid}` | Implemented — localized menu, unpublished entry targets removed |
+| GET | `/settings` | Implemented — public-safe settings subset |
 
 Document shape:
 
@@ -619,9 +667,20 @@ delivery module has no query that selects `entries.data`.
   the document's `locale`. Collections use the requested/default locale without falling
   back to a different locale for an empty result.
 - Unknown type, unpublished type, unpublished document → `404 NOT_FOUND`.
-- Menu and settings delivery routes are not registered; they are deferred to Phase 8.
-- Optional `Authorization: Bearer fca_…` API-client scopes/rate limits are Phase 8; the
-  routes are anonymous in Phase 7.
+- Menu delivery (`?locale=`) returns only the requested menu, applies the locale
+  fallback chain, bounds depth/items and removes any item whose `entryId` is not
+  `PUBLISHED` (children of a removed item are removed with it). Missing or unavailable is
+  `404`. `ETag` is `"menu-<uid>-<version>"`, `Cache-Control: public, max-age=60`, and
+  `Content-Language` reports the resolved locale.
+- Settings delivery exposes exactly `{workspaceName, cmsName, defaultLocale,
+  fallbackLocale, timezone}` — never `adminEmail`, preview template, upload or page limits.
+  `ETag` is `"settings-<version>"`.
+- Both routes are anonymous by default. `Authorization: Bearer fca_…` is optional: a valid
+  token must carry `menus:read` / `settings:read` (403 otherwise), an invalid token is 401
+  and never falls through as anonymous. Anonymous calls are limited per IP, authenticated
+  calls per API client, so a request is counted once.
+- `content:preview` is not consumed by any public route; unpublished preview stays
+  admin-only.
 
 ---
 

@@ -84,6 +84,13 @@ Secrets are never committed; `.env` is ignored and only `.env.example` is tracke
 | `http://localhost:8080/api/v1/admin/locales` | `settings:read` | Locale configuration |
 | `http://localhost:8080/api/v1/public/content-types` | public | Public content types and fields |
 | `http://localhost:8080/api/v1/public/locales` | public | Enabled locales |
+| `http://localhost:8080/api/v1/public/menus/{uid}` | public (optional `menus:read` client) | Localized menu, unpublished targets removed |
+| `http://localhost:8080/api/v1/public/settings` | public (optional `settings:read` client) | Public settings subset |
+| `http://localhost:8080/api/v1/admin/menus` | `menus:*` | Menus and nested item trees |
+| `http://localhost:8080/api/v1/admin/settings` | `settings:read` / `settings:update` | Workspace settings |
+| `http://localhost:8080/api/v1/admin/api-clients` | `api-management:*` | Scoped bearer clients (token shown once) |
+| `http://localhost:8080/api/v1/admin/webhooks` | `webhooks:*` | Webhook endpoints and delivery history |
+| `http://localhost:8080/api/v1/admin/activity-logs` | `activity-logs:read` | Append-only audit trail |
 | `http://localhost:8080/actuator/health` | public | Minimal liveness/readiness |
 
 Everything else is authenticated by default; `@PreAuthorize` adds the permission gate.
@@ -140,6 +147,19 @@ so fixtures do not race background ticks. Scheduler tests call the scheduler bea
 directly. For local debugging, the scheduler can be disabled with
 `CMS_PUBLISHING_SCHEDULER_ENABLED=false` and invoked through
 `POST /api/v1/admin/publishing/run-scheduler` (`publishing:manage`).
+
+The test profile also disables the webhook worker (`cms.webhooks.worker-enabled=false`),
+supplies a fixed `CMS_WEBHOOK_ENC_KEY`, and enables `trust-all-tls` plus
+`allow-private-targets` so webhook tests can use a local HTTPS server; `WebhookCrypto`
+refuses those two flags under `prod`. Tests never call a real internet endpoint.
+
+`OpenApiIT` reads the running application's `/v3/api-docs`, asserts every controller path is
+present, and rewrites `docs/openapi.json`. Regenerate it with
+`./mvnw -B verify -Dit.test=OpenApiIT`; do not hand-edit the file.
+
+Phase 8 suites: `MenuIT`, `SettingsIT`, `ApiClientIT`, `WebhookIT`, `ActivityLogIT`,
+`RateLimitIT` (dedicated small limits via `@TestPropertySource`), `OpenApiIT`, plus
+migration cases in `FlywayMigrationIT` and `ContentModelMigrationIT`.
 
 ---
 

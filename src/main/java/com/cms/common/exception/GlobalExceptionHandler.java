@@ -45,6 +45,16 @@ public class GlobalExceptionHandler {
         return respond(ex.getCode(), ex.getMessage(), ex.getFields(), ex.getDetails(), request, ex);
     }
 
+    @ExceptionHandler(RateLimitedException.class)
+    public ResponseEntity<ApiError> handleRateLimited(RateLimitedException ex,
+                                                      HttpServletRequest request) {
+        ResponseEntity<ApiError> base = respond(ex.getCode(), ex.getMessage(), ex.getFields(),
+                ex.getDetails(), request, null);
+        return ResponseEntity.status(base.getStatusCode())
+                .header("Retry-After", Long.toString(ex.getRetryAfterSeconds()))
+                .body(base.getBody());
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiError> handleBeanValidation(MethodArgumentNotValidException ex, HttpServletRequest request) {
         List<FieldError> fields = new ArrayList<>();

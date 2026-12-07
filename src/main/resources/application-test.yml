@@ -25,6 +25,21 @@ cms:
     cleanup:
       # The cleanup suite calls cleanup explicitly; do not race it with the scheduler.
       enabled: false
+  webhooks:
+    # Fixed test key: base64 of the 32 ASCII bytes 0-9a-f repeated twice.
+    encryption-key: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+    # Tests drive the worker explicitly so ticks cannot race assertions.
+    worker-enabled: false
+    worker-interval-ms: 600000
+    # The mock HTTPS server listens on loopback with a self-signed certificate.
+    trust-all-tls: true
+    allow-private-targets: true
+  rate-limit:
+    # Generous defaults so unrelated suites never collide; RateLimitIT overrides them.
+    public-per-ip: 100000
+    public-per-client: 100000
+    media-upload-per-user: 100000
+    max-entries: 20000
   security:
     jwt:
       secret: test-only-insecure-jwt-signing-secret-for-tests

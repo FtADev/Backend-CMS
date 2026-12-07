@@ -1,5 +1,6 @@
 package com.cms.publishing.service;
 
+import com.cms.common.event.Events;
 import com.cms.common.exception.ApiException;
 import com.cms.common.exception.ErrorCode;
 import com.cms.common.response.FieldError;
@@ -48,17 +49,20 @@ public class PublishingService {
     private final FieldValueValidator validator;
     private final MediaReferencePort mediaReferences;
     private final ApplicationEventPublisher events;
+    private final Events audit;
 
     public PublishingService(PublishingRepository repository,
                              EntrySchemaService schemas,
                              FieldValueValidator validator,
                              MediaReferencePort mediaReferences,
-                             ApplicationEventPublisher events) {
+                             ApplicationEventPublisher events,
+                             Events audit) {
         this.repository = repository;
         this.schemas = schemas;
         this.validator = validator;
         this.mediaReferences = mediaReferences;
         this.events = events;
+        this.audit = audit;
     }
 
     @Transactional
@@ -312,6 +316,10 @@ public class PublishingService {
         events.publishEvent(new PublishingEvent(type, row.id(), row.typeUid(), row.slug(),
                 row.locale(), eventStatus.wireValue(), reason,
                 actor == null ? null : actor.id(), Instant.now()));
+        audit.record(type, "entry", row.id(), "Entry " + type, Map.of(
+                "type", row.typeUid(),
+                "locale", row.locale(),
+                "status", eventStatus.wireValue()));
     }
 
     private static String trimToNull(String value) {

@@ -17,6 +17,7 @@ import com.cms.security.service.Authorities.CurrentUser;
 import com.cms.user.dto.AdminUserResponse;
 import com.cms.user.dto.CreateUserRequest;
 import com.cms.user.dto.IssuedTokenResponse;
+import com.cms.common.event.Events;
 import com.cms.user.dto.UpdateUserRequest;
 import com.cms.user.dto.UserAccount;
 import com.cms.user.dto.UserResponse;
@@ -29,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -49,6 +51,7 @@ public class UserAdminService {
     private final PasswordPolicy passwordPolicy;
     private final PasswordEncoder passwordEncoder;
     private final SecurityProperties securityProperties;
+    private final Events events;
 
     public UserAdminService(UserAccountService userAccounts,
                             RoleQueryService roles,
@@ -58,7 +61,8 @@ public class UserAdminService {
                             PasswordResetService passwordResets,
                             PasswordPolicy passwordPolicy,
                             PasswordEncoder passwordEncoder,
-                            SecurityProperties securityProperties) {
+                            SecurityProperties securityProperties,
+                            Events events) {
         this.userAccounts = userAccounts;
         this.roles = roles;
         this.permissionGrants = permissionGrants;
@@ -68,6 +72,7 @@ public class UserAdminService {
         this.passwordPolicy = passwordPolicy;
         this.passwordEncoder = passwordEncoder;
         this.securityProperties = securityProperties;
+        this.events = events;
     }
 
     @Transactional(readOnly = true)
@@ -114,6 +119,8 @@ public class UserAdminService {
             PasswordResetService.IssuedResetToken issued = passwordResets.issueForUser(created.id());
             activationToken = exposeResetTokens() ? issued.rawToken() : null;
         }
+        events.record("user.created", "user", created.id(), "User created",
+                Map.of("role", role.getCode()));
         return UserMapper.toAdminResponse(created, activationToken);
     }
 
@@ -164,6 +171,8 @@ public class UserAdminService {
             userAccounts.bumpTokenVersion(id);
             refreshTokens.revokeAllSessions(id, RevokedReason.ACCOUNT_DISABLED);
         }
+        events.record("user.updated", "user", id, "User updated",
+                Map.of("roleChanged", roleChanged, "activeChanged", activeChanged));
         return UserMapper.toResponse(updated);
     }
 
@@ -180,6 +189,7 @@ public class UserAdminService {
         userAccounts.update(id, null, null, null, false);
         userAccounts.bumpTokenVersion(id);
         refreshTokens.revokeAllSessions(id, RevokedReason.ACCOUNT_DISABLED);
+        events.record("user.updated", "user", id, "User deactivated");
     }
 
     @Transactional

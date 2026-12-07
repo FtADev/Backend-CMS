@@ -1,8 +1,11 @@
 package com.cms.security.config;
 
 import com.cms.config.properties.CorsProperties;
+import com.cms.config.properties.RateLimitProperties;
 import com.cms.security.SecurityProperties;
+import com.cms.security.apiclient.ApiClientAuthenticator;
 import com.cms.security.filter.AuthRateLimitFilter;
+import com.cms.security.filter.PublicApiFilter;
 import com.cms.security.filter.CsrfOriginFilter;
 import com.cms.security.filter.JwtAuthenticationFilter;
 import com.cms.security.handler.RestAccessDeniedHandler;
@@ -45,6 +48,8 @@ public class SecurityConfig {
                                                    CmsUserDetailsService userDetails,
                                                    RateLimiter rateLimiter,
                                                    SecurityProperties securityProperties,
+                                                   RateLimitProperties rateLimitProperties,
+                                                   ApiClientAuthenticator apiClientAuthenticator,
                                                    CorsProperties corsProperties,
                                                    SecurityLogger securityLogger,
                                                    ObjectMapper objectMapper) throws Exception {
@@ -52,6 +57,8 @@ public class SecurityConfig {
         JwtAuthenticationFilter jwtFilter = new JwtAuthenticationFilter(jwtService, userDetails, securityLogger);
         AuthRateLimitFilter rateLimitFilter = new AuthRateLimitFilter(rateLimiter, securityProperties, objectMapper);
         CsrfOriginFilter csrfOriginFilter = new CsrfOriginFilter(corsProperties, objectMapper, securityLogger);
+        PublicApiFilter publicApiFilter = new PublicApiFilter(apiClientAuthenticator, rateLimiter,
+                rateLimitProperties, objectMapper);
 
         http
                 .csrf(csrf -> csrf
@@ -85,6 +92,10 @@ public class SecurityConfig {
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(rateLimitFilter, CsrfFilter.class)
+                // Optional API-client bearer auth and the public rate-limit buckets. It only
+                // acts on /api/v1/public/**, so it can never authenticate an admin route and
+                // never touches cookie CSRF handling.
+                .addFilterBefore(publicApiFilter, CsrfFilter.class)
                 // Before the CORS filter, so a foreign Origin gets the documented CSRF
                 // envelope instead of CORS's empty 403 response.
                 .addFilterBefore(csrfOriginFilter, CorsFilter.class)

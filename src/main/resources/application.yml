@@ -87,6 +87,30 @@ cms:
     scheduler-initial-delay-ms: ${CMS_PUBLISHING_SCHEDULER_INITIAL_DELAY_MS:5000}
   activity:
     retention-days: ${CMS_ACTIVITY_RETENTION_DAYS:365}
+    retention-interval-ms: ${CMS_ACTIVITY_RETENTION_INTERVAL_MS:3600000}
+  rate-limit:
+    # In-memory, per instance. Redis-backed distributed limits are deferred (REDIS_PLAN.md).
+    enabled: ${CMS_RATE_LIMIT_ENABLED:true}
+    public-per-ip: ${CMS_RATE_LIMIT_PUBLIC_PER_IP:120}
+    public-per-client: ${CMS_RATE_LIMIT_PUBLIC_PER_CLIENT:600}
+    window: ${CMS_RATE_LIMIT_WINDOW:PT1M}
+    media-upload-per-user: ${CMS_RATE_LIMIT_MEDIA_PER_USER:30}
+    media-upload-window: ${CMS_RATE_LIMIT_MEDIA_WINDOW:PT1M}
+    max-entries: ${CMS_RATE_LIMIT_MAX_ENTRIES:10000}
+    eviction-interval-ms: ${CMS_RATE_LIMIT_EVICTION_INTERVAL_MS:60000}
+  webhooks:
+    encryption-key: ${CMS_WEBHOOK_ENC_KEY:}
+    worker-enabled: ${CMS_WEBHOOK_WORKER_ENABLED:true}
+    worker-interval-ms: ${CMS_WEBHOOK_WORKER_INTERVAL_MS:5000}
+    claim-batch: ${CMS_WEBHOOK_CLAIM_BATCH:20}
+    claim-lease: ${CMS_WEBHOOK_CLAIM_LEASE:PT2M}
+    history-limit: ${CMS_WEBHOOK_HISTORY_LIMIT:100}
+    retention: ${CMS_WEBHOOK_RETENTION:P30D}
+    allowed-hosts: ${CMS_WEBHOOK_ALLOWED_HOSTS:}
+    connect-timeout: ${CMS_WEBHOOK_CONNECT_TIMEOUT:PT3S}
+    request-timeout: ${CMS_WEBHOOK_REQUEST_TIMEOUT:PT5S}
+    # Test-only escape hatch for the local mock HTTPS server. Startup fails in prod if set.
+    trust-all-tls: ${CMS_WEBHOOK_TRUST_ALL_TLS:false}
   security:
     jwt:
       # No usable default: the empty value fails startup validation. Dev/test profiles

@@ -59,6 +59,11 @@ One deployable Spring Boot application, organised by feature under `com.cms`:
 | `publishing` | Review state machine, snapshots, scheduling and lifecycle events |
 | `delivery` | Anonymous read-only public projections from published snapshots |
 | `locale` | Locale CRUD, enable/disable, fallback-chain validation |
+| `menu` | Localized menus and validated nested item trees |
+| `settings` | Singleton workspace settings with optimistic locking |
+| `apiclient` | Scoped bearer clients, hash-only token storage, last-used tracking |
+| `webhook` | Endpoints, AES-GCM secrets, signed durable delivery, retries, SSRF guard |
+| `activitylog` | Append-only audit trail with redaction and retention |
 
 Rules that hold across modules:
 
@@ -101,6 +106,12 @@ variables (IDE run configuration, shell export, or your deployment platform) —
 | `CMS_MEDIA_CLEANUP_ENABLED` | no | Enable scheduled staging/orphan cleanup (default `true`) |
 | `CMS_MEDIA_STAGING_RETENTION` / `CMS_MEDIA_ORPHAN_RETENTION` | no | Cleanup age thresholds (defaults `PT24H` / `P7D`) |
 | `CMS_MULTIPART_MAX_FILE_SIZE` / `CMS_MULTIPART_MAX_REQUEST_SIZE` | no | Servlet outer limits (defaults `25MB` / `26MB`) |
+| `CMS_WEBHOOK_ENC_KEY` | prod | Base64 32-byte AES-256-GCM key used to encrypt webhook signing secrets. Production startup fails without it. |
+| `CMS_WEBHOOK_WORKER_ENABLED` / `CMS_WEBHOOK_WORKER_INTERVAL_MS` | no | Durable webhook delivery worker (defaults `true` / `5000`) |
+| `CMS_WEBHOOKS_ALLOWED_HOSTS` | no | Optional comma-separated webhook destination allowlist |
+| `CMS_RATE_LIMIT_PUBLIC_PER_IP` / `CMS_RATE_LIMIT_PUBLIC_PER_CLIENT` | no | Public API limits per minute (defaults `120` / `600`) |
+| `CMS_RATE_LIMIT_MEDIA_PER_USER` | no | Media uploads per minute per user (default `30`) |
+| `CMS_ACTIVITY_RETENTION_DAYS` | no | Activity-log retention in days (default `365`) |
 | `CMS_PUBLISHING_SCHEDULER_ENABLED` | no | Enable the in-process publication scheduler (default `true`) |
 | `CMS_PUBLISHING_SCHEDULER_INTERVAL_MS` / `CMS_PUBLISHING_SCHEDULER_INITIAL_DELAY_MS` | no | Fixed delay and initial delay in ms (defaults `30000` / `5000`) |
 | `CMS_BOOTSTRAP_ADMIN_EMAIL` / `CMS_BOOTSTRAP_ADMIN_PASSWORD` | first run | Creates the first super-admin while `users` is empty |
@@ -193,6 +204,10 @@ across classes; Docker must be running. Tests never skip because Docker is missi
 | `http://localhost:8080/api/v1/public/content-types` | Anonymous public content-type catalog |
 | `http://localhost:8080/api/v1/public/{apiId}` | Anonymous published collection/document list |
 | `http://localhost:8080/api/v1/public/locales` | Anonymous enabled locales |
+| `http://localhost:8080/api/v1/public/menus/{uid}` | Anonymous localized menu delivery |
+| `http://localhost:8080/api/v1/public/settings` | Anonymous public settings subset |
+| `http://localhost:8080/api/v1/admin/activity-logs` | Audit trail (`activity-logs:read`) |
+| `http://localhost:8080/api/v1/admin/webhooks` | Webhook endpoints (`webhooks:*`) |
 | `http://localhost:8080/actuator/health` | Public liveness/readiness |
 | `http://localhost:5050` | pgAdmin 4 (development only) |
 
@@ -245,13 +260,23 @@ publicly.
 | [docs/DATABASE.md](docs/DATABASE.md) | Schema, migrations, indexing rules |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, profiles, curl walkthrough, troubleshooting |
 | [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) | Phase plan, gates and phase reports |
+| [docs/WEBHOOKS.md](docs/WEBHOOKS.md) | Signing, retries, SSRF defense and troubleshooting |
+| [docs/ACTIVITY_LOGS.md](docs/ACTIVITY_LOGS.md) | Audit coverage, redaction, retention, actors |
+| [docs/REDIS_PLAN.md](docs/REDIS_PLAN.md) | Deferred Redis integration points |
+| [docs/openapi.json](docs/openapi.json) | Generated OpenAPI 3 document (all endpoints) |
 
 ## Known limitations
 
 - No SMTP in v1: password-reset (and account-activation) tokens are surfaced only in the
   development log and, when `cms.security.reset.expose-token=true`, in admin responses.
   Production must create users with a password.
-- Login lockout and rate limiting are in-memory (single instance) until the Redis phase.
-- Activity-log persistence, API-client bearer authentication and the public delivery API
-  arrive in later phases.
+- Login lockout and rate limiting are in-memory and **per application instance** until the
+  Redis phase; see [docs/REDIS_PLAN.md](docs/REDIS_PLAN.md). API-client and media-upload
+  buckets have the same limitation.
+- `content:preview` is in the API-client scope catalog but no public route consumes it;
+  previewing unpublished content remains an admin-authenticated future capability.
+- Webhook delivery history is capped (100 per endpoint / 30 days); it is not a permanent
+  event archive. Response bodies are never stored.
+- The activity log is append-only by application design (no update/delete API); database
+  superusers can still modify rows.
 - This repository holds the backend only; the Next.js frontend is integrated in Phase 9.

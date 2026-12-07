@@ -264,17 +264,23 @@ No column ever stores bytes or an absolute filesystem path.
 (`ltr`/`rtl`), `fallback_code varchar(16) FK → locales.code` (nullable, no self-fallback,
 no cycles), `enabled boolean`, `position int`, timestamps.
 
-**`menus`** — `id uuid PK`, `uid varchar(64) unique`, `name`, `description`,
-`locale varchar(16) FK`, timestamps.
-**`menu_items`** — `id`, `menu_id` FK cascade, `parent_id` self-FK (`on delete cascade`),
-`label varchar(120)`, `href varchar(500)`, `position int`, `entry_id uuid` (optional
-entry link, nullable). Depth limit 5 enforced in the service.
+**`menus`** — `id uuid PK`, `uid varchar(64) unique` (`^[a-z0-9][a-z0-9-]{1,62}$`),
+`name varchar(120)`, `description varchar(500)`, `locale varchar(16) FK → locales.code`,
+`version bigint not null default 0` (optimistic locking), timestamps. Index
+`idx_menus_locale (locale)` and the unique `uid` index.
+**`menu_items`** — `id uuid PK`, `menu_id` FK cascade, `parent_id` self-FK
+(`on delete cascade`), `label varchar(120)`, `href varchar(500)`, `entry_id uuid`
+(nullable FK → entries `on delete set null`), `position int`, timestamps. A composite FK
+`(menu_id, parent_id) → menu_items(menu_id, id)` makes a cross-menu parent impossible even
+with direct SQL. Depth limit 5 and the 500-item cap are enforced in the service inside the
+write transaction.
 
 **`settings`** — singleton row (`id smallint PK check (id = 1)`), typed columns for the
 frontend's `WorkspaceSettings`: `workspace_name`, `cms_name`, `timezone`, `admin_email`,
 `default_locale`, `fallback_locale`, `max_upload_mb`, `page_size`, `max_page_size`,
-`preview_url_template`, plus `updated_at`, `updated_by`. Additional settings (rate
-limits, feature flags) go in `extra jsonb` rather than new columns.
+`preview_url_template`, `version bigint not null default 0` (optimistic locking), plus
+`updated_at`, `updated_by`. Additional settings (rate limits, feature flags) go in
+`extra jsonb` rather than new columns. V8 only adds `version`; the seeded row is preserved.
 
 ### 3.5 Delivery and integrations
 
@@ -291,10 +297,14 @@ bytea not null` (AES-256-GCM: `iv || ciphertext || tag`), `secret_prefix varchar
 `consecutive_failures int`, `created_by`, timestamps.
 
 **`webhook_deliveries`** — `id uuid PK`, `webhook_id` FK cascade, `event varchar(64)`,
-`payload jsonb`, `status_code int`, `succeeded boolean`, `attempt int`,
+`payload jsonb`, `status_code int`, `succeeded boolean`, `attempt int not null default 0`,
 `error varchar(500)`, `duration_ms int`, `attempted_at timestamptz`,
-`next_retry_at timestamptz`. Index `(webhook_id, attempted_at desc)`,
-`(next_retry_at) where succeeded = false`.
+`next_retry_at timestamptz` (**nullable**: `NULL` means terminal, i.e. exhausted or
+succeeded), `claimed_until timestamptz` (worker lease), `parent_delivery_id uuid`
+(self-FK, nullable, `on delete set null` — redelivery lineage), `created_at`.
+Indexes: `(webhook_id, coalesce(attempted_at, created_at) desc)` for history,
+`idx_webhook_deliveries_due (next_retry_at, id) where next_retry_at is not null and
+succeeded = false` for the `SKIP LOCKED` claim.
 
 **`activity_logs`** — `id uuid PK`, `actor_user_id uuid null FK`, `actor_api_client_id
 uuid null FK`, `actor_label varchar(160)` (snapshot so a deleted user still reads
@@ -302,6 +312,8 @@ correctly), `action varchar(64) not null` (`content.created`, `auth.login.failed
 `entity_type varchar(64)`, `entity_id uuid`, `summary varchar(300)`, `metadata jsonb`,
 `ip_hash char(64)`, `request_id varchar(64)`, `created_at timestamptz not null`.
 
+`entity_id` is **`varchar(64)`**, not `uuid`, because the trail records locale codes and
+other non-UUID identifiers; this is an intentional deviation from the earlier sketch.
 Indexes: `idx_activity_created (created_at desc)`, `idx_activity_actor (actor_user_id,
 created_at desc)`, `idx_activity_entity (entity_type, entity_id)`,
 `idx_activity_action (action, created_at desc)`. Append-only: no update/delete API;
@@ -425,7 +437,7 @@ the phase report. No `jsonb` expression indexes on individual fields in v1.
 | `V5` | `entries`, `entry_versions`, `entry_relations`, `entry_media_refs`, `locales` + `en`/`fa-IR` seed | 5 |
 | `V6` | `media_assets` (+ non-destructive FK from `entry_media_refs`) | 6 |
 | `V7` | `entries.review_reason`; public-slug, due-scheduler, published-revision and locale-fallback indexes; locale code check. Publication columns/indexes were already introduced by V5, so V7 does not recreate them. | 7 |
-| `V8` | `menus`, `menu_items`, `api_clients`, `webhook_endpoints`, `webhook_deliveries`, `activity_logs` | 8 |
+| `V8` | `menus` (+`version`), `menu_items` (composite parent FK), `api_clients`, `webhook_endpoints`, `webhook_deliveries` (nullable `next_retry_at`, `claimed_until`, `parent_delivery_id`), `activity_logs`, `settings.version` | 8 |
 
 Rules: one logical change per migration; never edit an applied migration; destructive
 changes (column drop) require a two-step migration (add + backfill, drop in the next

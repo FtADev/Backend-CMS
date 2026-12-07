@@ -1,6 +1,7 @@
 package com.cms.auth.service;
 
 import com.cms.auth.domain.RevokedReason;
+import com.cms.common.event.Events;
 import com.cms.common.exception.ApiException;
 import com.cms.common.exception.ErrorCode;
 import com.cms.common.util.Hashing;
@@ -15,6 +16,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -36,6 +38,7 @@ public class AuthService {
     private final LoginAttemptService loginAttempts;
     private final SecurityLogger securityLogger;
     private final SecurityProperties properties;
+    private final Events events;
     private final String dummyHash;
 
     public AuthService(UserAccountService userAccounts,
@@ -46,7 +49,8 @@ public class AuthService {
                        PasswordPolicy passwordPolicy,
                        LoginAttemptService loginAttempts,
                        SecurityLogger securityLogger,
-                       SecurityProperties properties) {
+                       SecurityProperties properties,
+                       Events events) {
         this.userAccounts = userAccounts;
         this.userDetails = userDetails;
         this.refreshTokens = refreshTokens;
@@ -56,6 +60,7 @@ public class AuthService {
         this.loginAttempts = loginAttempts;
         this.securityLogger = securityLogger;
         this.properties = properties;
+        this.events = events;
         this.dummyHash = passwordEncoder.encode("dummy-password-for-timing-equalisation");
     }
 
@@ -68,6 +73,8 @@ public class AuthService {
 
         if (loginAttempts.isLocked(emailHash)) {
             securityLogger.lockout(emailHash);
+            events.recordAs("anonymous", "auth.login.failed", "user", null,
+                    "Login blocked by lockout", Map.of("reason", "locked"));
             throw new ApiException(ErrorCode.ACCOUNT_TEMPORARILY_LOCKED,
                     "Account is temporarily locked. Try again later.");
         }
@@ -77,6 +84,8 @@ public class AuthService {
             passwordEncoder.matches(password, dummyHash);
             loginAttempts.recordFailure(emailHash);
             securityLogger.loginFailed(emailHash, null, "unknown_user");
+            events.recordAs("anonymous", "auth.login.failed", "user", null,
+                    "Login failed", Map.of("reason", "unknown_user"));
             throw invalidCredentials();
         }
 
@@ -84,12 +93,16 @@ public class AuthService {
         if (!account.active()) {
             loginAttempts.recordFailure(emailHash);
             securityLogger.loginFailed(emailHash, account.id(), "inactive");
+            events.recordAs("anonymous", "auth.login.failed", "user", account.id(),
+                    "Login failed", Map.of("reason", "inactive"));
             throw invalidCredentials();
         }
 
         if (!passwordEncoder.matches(password, account.passwordHash())) {
             loginAttempts.recordFailure(emailHash);
             securityLogger.loginFailed(emailHash, account.id(), "bad_password");
+            events.recordAs("anonymous", "auth.login.failed", "user", account.id(),
+                    "Login failed", Map.of("reason", "bad_password"));
             throw invalidCredentials();
         }
 
@@ -104,6 +117,8 @@ public class AuthService {
         CurrentUser principal = userDetails.loadById(account.id())
                 .orElseThrow(() -> new IllegalStateException("User vanished during login: " + account.id()));
         securityLogger.loginSucceeded(account.id());
+        events.recordForUser(account.id(), account.name(), "auth.login.succeeded",
+                "user", account.id(), "Signed in");
         return new LoginResult(account, principal, accessToken, refresh.rawToken());
     }
 
@@ -137,6 +152,13 @@ public class AuthService {
         userAccounts.changePassword(account.id(), passwordEncoder.encode(newPassword));
         refreshTokens.revokeAllSessions(account.id(), RevokedReason.PASSWORD_CHANGED);
         securityLogger.passwordChanged(account.id());
+        events.record("auth.password_changed", "user", account.id(), "Password changed");
+    }
+
+    /** Ends the current session and records the logout after the token is revoked. */
+    public void logout(String rawRefreshToken) {
+        refreshTokens.logout(rawRefreshToken);
+        events.recordAs("anonymous", "auth.logout", "user", null, "Signed out", Map.of());
     }
 
     public long accessTokenTtlSeconds() {

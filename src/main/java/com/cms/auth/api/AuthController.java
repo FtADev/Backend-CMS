@@ -91,7 +91,7 @@ public class AuthController {
     @Operation(summary = "Revoke the current session")
     public ResponseEntity<Void> logout(@CookieValue(name = CookieFactory.REFRESH_COOKIE, required = false) String refreshToken,
                                        HttpServletResponse httpResponse) {
-        refreshTokens.logout(refreshToken);
+        authService.logout(refreshToken);
         clearSessionCookies(httpResponse);
         return ResponseEntity.noContent().build();
     }

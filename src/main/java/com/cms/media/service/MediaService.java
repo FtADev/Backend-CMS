@@ -1,11 +1,15 @@
 package com.cms.media.service;
 
+import com.cms.common.event.Events;
 import com.cms.common.exception.ApiException;
 import com.cms.common.exception.ErrorCode;
+import com.cms.common.exception.RateLimitedException;
+import com.cms.common.util.Hashing;
 import com.cms.common.response.FieldError;
 import com.cms.common.response.PageResponse;
 import com.cms.common.web.Pagination;
 import com.cms.config.properties.MediaProperties;
+import com.cms.config.properties.RateLimitProperties;
 import com.cms.media.domain.MediaAsset;
 import com.cms.media.domain.MediaKind;
 import com.cms.media.domain.MediaVisibility;
@@ -14,6 +18,7 @@ import com.cms.media.dto.MediaResponse;
 import com.cms.media.mapper.MediaMapper;
 import com.cms.media.repository.MediaAssetRepository;
 import com.cms.media.repository.MediaSettingsRepository;
+import com.cms.security.ratelimit.RateLimiter;
 import com.cms.security.service.Authorities.CurrentUser;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.slf4j.Logger;
@@ -65,11 +70,15 @@ public class MediaService {
     private final MediaUrlBuilder urls;
     private final MediaUsagePort usage;
     private final MediaLockService locks;
+    private final Events events;
+    private final RateLimiter rateLimiter;
+    private final RateLimitProperties rateLimits;
 
     public MediaService(MediaAssetRepository assets, MediaSettingsRepository settings,
                         MediaProperties properties, FileStorage storage,
-                        FileTypeDetector detector, MediaMapper mapper, MediaUrlBuilder urls,
-                        MediaUsagePort usage, MediaLockService locks) {
+                        FileTypeDetector detector, MediaMapper mapper,                         MediaUrlBuilder urls,
+                        MediaUsagePort usage, MediaLockService locks,
+                        Events events, RateLimiter rateLimiter, RateLimitProperties rateLimits) {
         this.assets = assets;
         this.settings = settings;
         this.properties = properties;
@@ -79,6 +88,9 @@ public class MediaService {
         this.urls = urls;
         this.usage = usage;
         this.locks = locks;
+        this.events = events;
+        this.rateLimiter = rateLimiter;
+        this.rateLimits = rateLimits;
     }
 
     @Transactional(readOnly = true)
@@ -141,6 +153,7 @@ public class MediaService {
     @Transactional
     public MediaResponse create(MultipartFile file, String alt, String caption,
                                 String description, String visibility, CurrentUser actor) {
+        requireUploadQuota(actor);
         MediaVisibility parsedVisibility = visibility == null || visibility.isBlank()
                 ? MediaVisibility.PRIVATE
                 : MediaVisibility.fromWire(visibility).orElseThrow(() -> validation(
@@ -177,6 +190,9 @@ public class MediaService {
             assets.saveAndFlush(asset);
             String relative = stored.relativePath();
             afterRollback(() -> deleteQuietly(relative));
+            events.record("media.uploaded", "media", asset.getId(), "Media uploaded",
+                    Map.of("type", asset.getMediaType().name(),
+                            "visibility", asset.getVisibility().name()));
             return mapper.toResponse(asset, urls.url(asset));
         } catch (IOException ex) {
             deleteQuietly(stored);
@@ -242,6 +258,7 @@ public class MediaService {
 
     @Transactional
     public MediaResponse replace(UUID id, MultipartFile file, CurrentUser actor) {
+        requireUploadQuota(actor);
         MediaAsset asset = assets.findActiveForUpdate(id)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Media asset was not found."));
         if (file == null || file.isEmpty()) {
@@ -330,6 +347,21 @@ public class MediaService {
         assets.saveAndFlush(asset);
         String relative = asset.getRelativePath();
         afterCommit(() -> deleteQuietly(relative));
+        events.record("media.deleted", "media", id, "Media deleted");
+    }
+
+    /** Per-user upload quota; media upload is the only bucket that needs the principal. */
+    private void requireUploadQuota(CurrentUser actor) {
+        if (actor == null || !rateLimits.enabled()) {
+            return;
+        }
+        String key = Hashing.sha256Hex("cms-user:" + actor.id());
+        if (!rateLimiter.tryAcquire("media-upload-user", key, rateLimits.mediaUploadPerUser(),
+                rateLimits.mediaUploadWindow())) {
+            throw new RateLimitedException("Too many uploads. Try again later.",
+                    rateLimiter.retryAfterSeconds("media-upload-user", key,
+                            rateLimits.mediaUploadWindow()));
+        }
     }
 
     private ApiException inUse(MediaAsset asset, List<MediaUsagePort.MediaUsage> usages,
