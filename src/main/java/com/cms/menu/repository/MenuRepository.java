@@ -6,8 +6,11 @@ import org.springframework.stereotype.Repository;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** Menu rows and their flat item rows. Tree assembly belongs to the service. */
@@ -107,13 +110,21 @@ public class MenuRepository {
         return Boolean.TRUE.equals(exists);
     }
 
-    /** Public delivery uses this read-only probe instead of the entry module's API. */
-    public boolean entryPublished(UUID entryId) {
-        Boolean exists = jdbc.queryForObject("""
-                select exists(select 1 from entries
-                               where id = ? and status = 'PUBLISHED' and published_data is not null)
-                """, Boolean.class, entryId);
-        return Boolean.TRUE.equals(exists);
+    /**
+     * Public delivery uses this read-only batch probe instead of the entry module's API.
+     * Callers resolve all menu references in one query rather than one query per item.
+     */
+    public Set<UUID> publishedEntryIds(Collection<UUID> entryIds) {
+        if (entryIds.isEmpty()) {
+            return Set.of();
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(entryIds.size(), "?"));
+        return new HashSet<>(jdbc.query("""
+                        select id from entries
+                         where id in (%s) and status = 'PUBLISHED' and published_data is not null
+                        """.formatted(placeholders),
+                (rs, rowNum) -> rs.getObject("id", UUID.class),
+                entryIds.toArray()));
     }
 
     private MenuRow mapMenu(ResultSet rs, int index) throws SQLException {

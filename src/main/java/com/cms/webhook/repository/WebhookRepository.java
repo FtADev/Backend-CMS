@@ -103,12 +103,15 @@ public class WebhookRepository {
 
     // ----------------------------------------------------------------- deliveries
 
-    public void enqueue(UUID webhookId, String event, String payloadJson, UUID parentDeliveryId) {
+    /** Inserts one queued attempt and returns its exact id for the API response. */
+    public UUID enqueue(UUID webhookId, String event, String payloadJson, UUID parentDeliveryId) {
+        UUID id = UUID.randomUUID();
         jdbc.update("""
                         insert into webhook_deliveries
-                            (webhook_id, event, payload, next_retry_at, parent_delivery_id)
-                        values (?, ?, ?::jsonb, now(), ?)
-                        """, webhookId, event, payloadJson, parentDeliveryId);
+                            (id, webhook_id, event, payload, next_retry_at, parent_delivery_id)
+                        values (?, ?, ?, ?::jsonb, now(), ?)
+                        """, id, webhookId, event, payloadJson, parentDeliveryId);
+        return id;
     }
 
     public List<DeliveryRow> deliveries(UUID webhookId, int limit, int offset) {

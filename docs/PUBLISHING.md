@@ -173,9 +173,10 @@ directly. No Redis or external queue is used.
 | GET | `/api/v1/public/{apiId}` | Published collection page |
 | GET | `/api/v1/public/{apiId}/{slug}` | One published document by slug (a `SINGLE` type returns its only published document) |
 | GET | `/api/v1/public/locales` | Enabled locales only |
+| GET | `/api/v1/public/menus/{uid}` | Published-entry-filtered menu for a locale |
+| GET | `/api/v1/public/settings` | Public-safe settings subset |
 
-All routes are anonymous. Public menu and settings routes are deliberately absent until
-Phase 8.
+All routes are anonymous. Menu and settings delivery were added in Phase 8.
 
 ### 5.2 Isolation and field exposure
 
@@ -297,13 +298,13 @@ V6 schema upgraded to V7 with published snapshots, status and revisions intact.
 
 ## 9. Known limitations and deferred work
 
-1. **Public menus and settings are deferred to Phase 8.** No placeholder routes are
-   registered. A public menu projection needs the menu module; a public settings subset
-   needs the settings administration module. Neither is faked here.
-2. **No activity log or webhook persistence.** Lifecycle events are emitted after commit
-   and currently logged structurally; Phase 8 listeners can consume them.
-3. **No API-client authentication/scopes on public reads.** Public reads are anonymous;
-   bearer client authentication and per-client rate limits are Phase 8.
+1. **Public menus and settings were added in Phase 8.** They are implemented and
+   permissionless by design; see `API_DESIGN.md` §10–§11 and `SECURITY.md` §11.
+2. **Activity logs and webhooks are implemented.** Lifecycle events feed both the
+   append-only audit trail and the durable webhook outbox in the business transaction.
+3. **API-client authentication/scopes are implemented.** Public reads remain anonymous;
+   a valid bearer client selects the client rate-limit bucket and must carry the route
+   scope. It never authenticates an admin route.
 4. **No preview endpoint.** Preview of unpublished content is not exposed on the public
    surface.
 5. **ETag is derived from publication metadata, not a full content hash.** A republish

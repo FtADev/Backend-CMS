@@ -124,12 +124,9 @@ public class WebhookService {
         String payload = "{\"id\":\"evt_" + UUID.randomUUID() + "\",\"type\":\"ping\","
                 + "\"occurredAt\":\"" + Instant.now() + "\",\"data\":{\"webhookId\":\""
                 + row.id() + "\"}}";
-        webhooks.enqueue(row.id(), "ping", payload, null);
+        UUID deliveryId = webhooks.enqueue(row.id(), "ping", payload, null);
         events.record("webhook.test_sent", "webhook", id, "Webhook test ping enqueued");
-        return webhooks.deliveries(row.id(), 1, 0).stream()
-                .findFirst().map(DeliveryRow::id)
-                .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL_ERROR,
-                        "The test delivery could not be recorded."));
+        return deliveryId;
     }
 
     /**
@@ -148,10 +145,7 @@ public class WebhookService {
         }
         String payload = webhooks.findPayload(deliveryId).orElseThrow(() ->
                 new ApiException(ErrorCode.INTERNAL_ERROR, "The delivery payload is missing."));
-        webhooks.enqueue(endpoint.id(), original.event(), payload, deliveryId);
-        UUID newId = webhooks.deliveries(endpoint.id(), 1, 0).stream().findFirst()
-                .map(DeliveryRow::id).orElseThrow(() -> new ApiException(
-                        ErrorCode.INTERNAL_ERROR, "The redelivery could not be recorded."));
+        UUID newId = webhooks.enqueue(endpoint.id(), original.event(), payload, deliveryId);
         events.record("webhook.redelivered", "webhook", endpoint.id(),
                 "Webhook delivery redelivered");
         return newId;

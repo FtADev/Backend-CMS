@@ -1,6 +1,6 @@
 # Forma CMS — Security Specification
 
-> Status: **Phase 0 deliverable — for review.**
+> Status: **Implemented through Phase 10 (final backend audit).**
 > Normative: all security-relevant code must follow this document. If an
 > implementation needs to deviate, this document is amended in the same change and
 > the deviation is listed in the phase report.
@@ -320,9 +320,9 @@ scheduled job after 30 days past `expires_at`.
   `CMS_CORS_ALLOWED_ORIGINS`). Dev default `http://localhost:3000`; prod has **no
   default** and startup fails if empty.
 - `allowCredentials = true`; therefore wildcard origins are rejected at startup.
-- Allowed methods: `GET, POST, PUT, PATCH, DELETE, OPTIONS`.
-  Allowed headers: `Content-Type, X-XSRF-TOKEN, X-Requested-With, Authorization,
-  If-Match`. Exposed headers: `X-Request-Id`, `Location`.
+-   Allowed methods: `GET, POST, PUT, PATCH, DELETE, OPTIONS`.
+  Allowed headers: `Authorization, Content-Type, X-Request-ID, X-XSRF-TOKEN, If-Match,
+  If-None-Match`. Exposed headers: `X-Request-ID`, `ETag`.
 - `maxAge = 3600`. Preflight requests are permitted without authentication.
 - CORS is configuration only; it is never used as an authorization mechanism.
 
@@ -386,18 +386,19 @@ scheduled job after 30 days past `expires_at`.
 | GET | `/api/v1/public/{apiId}` |
 | GET | `/api/v1/public/{apiId}/{slug}` |
 | GET | `/api/v1/public/locales` |
-| GET | `/api/v1/public/menus/{uid}` — **deferred to Phase 8** |
-| GET | `/api/v1/public/settings` — **deferred to Phase 8** |
+| GET | `/api/v1/public/menus/{uid}` |
+| GET | `/api/v1/public/settings` |
 
 `{apiId}` must match a content type whose `kind = COLLECTION` (or `SINGLE`, which
 returns the single published document) and `public_api_enabled = true`. Anything else
-is 404.
+is 404. There are no other anonymous business endpoints.
 
 ### 11.3 API client authentication (optional on public reads)
 
 - Optional: anonymous public reads are allowed and rate-limited per IP. A valid API
-  client token raises the limit and unlocks `content:preview` (which is **not** used in
-  v1 public endpoints; preview will be an admin-authenticated endpoint).
+  client token raises the limit and is checked against the route's scope. Scopes gate
+  public delivery routes only; `content:preview` is catalogued but currently unlocks no
+  route (it is reserved for a future admin-authenticated preview endpoint).
 - Token: `fca_<publicId(12)>_<secret(43)>`. Only `sha256(secret)` and the display prefix
   `fca_<publicId>_…` are stored. Lookup by `publicId`, then constant-time comparison of
   the hash.
@@ -414,7 +415,8 @@ is 404.
 - Fail closed: a malformed scheme, an invalid/expired/inactive/revoked token answers `401`
   and the request stops; it never falls through as anonymous. A missing scope is `403`.
 - Rate limiting counts a request once — authenticated clients in the client bucket,
-  anonymous calls in the per-IP bucket.
+  anonymous calls in the per-IP bucket. Disabling `cms.rate-limit.enabled` turns off
+  only the counters; token validation and scope enforcement remain active.
 
 ---
 
@@ -424,9 +426,10 @@ is 404.
 - SSRF guard before every delivery:
   1. Resolve hostname; reject if any resolved address is loopback, private (RFC1918),
      link-local, multicast, unspecified, or IPv6 unique-local/loopback.
-  2. Re-check after connection is established where the client exposes the peer address
-     (prevents DNS rebinding); otherwise resolve-and-pin the address.
-  3. No redirects (`followRedirects(false)`); a 3xx is a delivery failure.
+  2. Pin the connection to one of the validated resolved addresses, while retaining SNI
+     and hostname verification. This closes the DNS-rebinding window without a second
+     resolver call.
+  3. No redirects; a 3xx is a delivery failure.
   4. Connect timeout 3 s, request timeout 5 s, response body capped at 16 KB and
      discarded.
   5. Optional `cms.webhooks.allowed-hosts` allowlist for high-security deployments.

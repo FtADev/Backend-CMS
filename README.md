@@ -7,11 +7,12 @@ localization, users, roles and permissions, and exposes two surfaces:
 - `/api/v1/admin/**` — authenticated, permission-gated administration.
 - `/api/v1/public/**` — anonymous read-only delivery of published snapshots.
 
-Phases 1–7 are implemented: foundation, authentication/authorization, users/roles,
-content types/components, entries, media, and publishing/localization with anonymous
-public delivery. Menus, settings administration, API clients, webhooks and activity logs
-remain Phase 8; see [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) and
-[docs/PUBLISHING.md](docs/PUBLISHING.md).
+Backend Phases 1–8 are implemented: foundation, authentication/authorization,
+users/roles, content types/components, entries, media, publishing/localization with
+anonymous public delivery, menus, settings, API clients, webhooks and activity logs.
+Phase 10 completed the final backend audit; the audit report is
+[docs/PHASE_10_FINAL_AUDIT.md](docs/PHASE_10_FINAL_AUDIT.md). The frontend Phase 9
+integration remains a separate repository and its live walkthrough is deferred.
 
 ---
 
@@ -74,7 +75,8 @@ Rules that hold across modules:
   reflection test.
 - Migrations are append-only. An applied migration is never edited.
 
-Detailed design: [PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md).
+Detailed design: [PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md). Operations and
+deployment: [docs/README.md](docs/README.md).
 
 ---
 
@@ -95,11 +97,12 @@ variables (IDE run configuration, shell export, or your deployment platform) —
 | --- | --- | --- |
 | `SPRING_PROFILES_ACTIVE` | yes | `dev`, `test` or `prod`. No default on purpose. |
 | `CMS_DB_URL` | prod | JDBC URL; dev defaults to `jdbc:postgresql://localhost:5433/cms` |
+| `CMS_DB_POOL_SIZE` / `CMS_DB_MIN_IDLE` | no | Production Hikari pool bounds (defaults `20` / `5`) |
 | `CMS_DB_USERNAME` / `CMS_DB_PASSWORD` | prod | Database credentials; dev defaults are local-only |
 | `CMS_DB_PORT` | no | Host port Compose publishes (default `5433`) |
 | `CMS_JWT_SECRET` | prod | HS256 signing key, at least 32 bytes. Dev/test use an explicitly insecure value; prod has none. |
 | `CMS_CORS_ALLOWED_ORIGINS` | prod | Comma-separated exact origins (`http://localhost:3000` in dev) |
-| `CMS_ENTRIES_MAX_DATA_BYTES` | no | Maximum JSON size of one entry's `data` (default `256KB`); oversized writes answer `413 ENTRY_TOO_LARGE` |
+| `CMS_MAX_ENTRY_BYTES` | no | Maximum JSON size of one entry's `data` in bytes (default `1048576`); oversized writes answer `413 ENTRY_TOO_LARGE` |
 | `MEDIA_ROOT` | prod recommended | Absolute media directory outside the repository (bucket root; public/private subtrees are created) |
 | `CMS_MEDIA_PUBLIC_BASE_URL` | no | Public media base for response URLs (default `/media`) |
 | `CMS_MEDIA_MAX_UPLOAD_MB` | no | Fallback upload limit if `settings.max_upload_mb` cannot be read (default `25`) |
@@ -108,13 +111,16 @@ variables (IDE run configuration, shell export, or your deployment platform) —
 | `CMS_MULTIPART_MAX_FILE_SIZE` / `CMS_MULTIPART_MAX_REQUEST_SIZE` | no | Servlet outer limits (defaults `25MB` / `26MB`) |
 | `CMS_WEBHOOK_ENC_KEY` | prod | Base64 32-byte AES-256-GCM key used to encrypt webhook signing secrets. Production startup fails without it. |
 | `CMS_WEBHOOK_WORKER_ENABLED` / `CMS_WEBHOOK_WORKER_INTERVAL_MS` | no | Durable webhook delivery worker (defaults `true` / `5000`) |
-| `CMS_WEBHOOKS_ALLOWED_HOSTS` | no | Optional comma-separated webhook destination allowlist |
+| `CMS_WEBHOOK_ALLOWED_HOSTS` | no | Optional comma-separated webhook destination allowlist |
+| `CMS_WEBHOOK_CLAIM_BATCH` / `CMS_WEBHOOK_CLAIM_LEASE` | no | Worker claim batch and lease (defaults `20` / `PT2M`) |
+| `CMS_WEBHOOK_HISTORY_LIMIT` / `CMS_WEBHOOK_RETENTION` | no | Delivery history cap and retention (defaults `100` / `P30D`) |
 | `CMS_RATE_LIMIT_PUBLIC_PER_IP` / `CMS_RATE_LIMIT_PUBLIC_PER_CLIENT` | no | Public API limits per minute (defaults `120` / `600`) |
 | `CMS_RATE_LIMIT_MEDIA_PER_USER` | no | Media uploads per minute per user (default `30`) |
 | `CMS_ACTIVITY_RETENTION_DAYS` | no | Activity-log retention in days (default `365`) |
 | `CMS_PUBLISHING_SCHEDULER_ENABLED` | no | Enable the in-process publication scheduler (default `true`) |
 | `CMS_PUBLISHING_SCHEDULER_INTERVAL_MS` / `CMS_PUBLISHING_SCHEDULER_INITIAL_DELAY_MS` | no | Fixed delay and initial delay in ms (defaults `30000` / `5000`) |
 | `CMS_BOOTSTRAP_ADMIN_EMAIL` / `CMS_BOOTSTRAP_ADMIN_PASSWORD` | first run | Creates the first super-admin while `users` is empty |
+| `CMS_LOG_FILE` | no | Production log file path (default `logs/cms-backend.log`) |
 | `PGADMIN_DEFAULT_EMAIL` / `PGADMIN_DEFAULT_PASSWORD` | no | Development pgAdmin login |
 | `PGADMIN_PORT` | no | Host port for pgAdmin (default `5050`) |
 

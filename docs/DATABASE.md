@@ -1,6 +1,6 @@
 # Forma CMS — Database Design
 
-> Status: **V7 applied.** Migrations V1, V2, V4–V7 are append-only and validated by the
+> Status: **V8 applied.** Migrations V1, V2, V4–V8 are append-only and validated by the
 > Testcontainers migration suite; V3 remains unused.
 
 ---
@@ -206,8 +206,8 @@ Indexes:
 `idx_entries_schedule (scheduled_at) where status = 'SCHEDULED'`,
 `idx_entries_public_slug (content_type_id, locale, slug) where status = 'PUBLISHED' and slug is not null`,
 `idx_entries_scheduled_due (scheduled_at, id) where status = 'SCHEDULED'`,
-optional `idx_entries_data_gin using gin (data jsonb_path_ops)` created per
-content type only when filtering is enabled (Phase 5 decision, measured).
+optional `idx_entries_data_gin using gin (data jsonb_path_ops)` (V5, global; filtering is only
+enabled for schema-declared keys and JSONB value expressions are type-guarded).
 
 **`entry_versions`** — `id`, `entry_id` FK cascade, `version int`, `schema_version int`,
 `data jsonb`, `status varchar(20)`, `published boolean`, `created_by`, `created_at`,
@@ -264,7 +264,7 @@ No column ever stores bytes or an absolute filesystem path.
 (`ltr`/`rtl`), `fallback_code varchar(16) FK → locales.code` (nullable, no self-fallback,
 no cycles), `enabled boolean`, `position int`, timestamps.
 
-**`menus`** — `id uuid PK`, `uid varchar(64) unique` (`^[a-z0-9][a-z0-9-]{1,62}$`),
+**`menus`** — `id uuid PK`, `uid varchar(64) unique` (`^[a-z0-9][a-z0-9-]{0,63}$`),
 `name varchar(120)`, `description varchar(500)`, `locale varchar(16) FK → locales.code`,
 `version bigint not null default 0` (optimistic locking), timestamps. Index
 `idx_menus_locale (locale)` and the unique `uid` index.
@@ -303,8 +303,9 @@ bytea not null` (AES-256-GCM: `iv || ciphertext || tag`), `secret_prefix varchar
 succeeded), `claimed_until timestamptz` (worker lease), `parent_delivery_id uuid`
 (self-FK, nullable, `on delete set null` — redelivery lineage), `created_at`.
 Indexes: `(webhook_id, coalesce(attempted_at, created_at) desc)` for history,
-`idx_webhook_deliveries_due (next_retry_at, id) where next_retry_at is not null and
-succeeded = false` for the `SKIP LOCKED` claim.
+`idx_webhook_deliveries_due (next_retry_at, id) where succeeded = false` for the
+`SKIP LOCKED` claim (the claim query additionally requires a non-null due instant and
+an enabled endpoint).
 
 **`activity_logs`** — `id uuid PK`, `actor_user_id uuid null FK`, `actor_api_client_id
 uuid null FK`, `actor_label varchar(160)` (snapshot so a deleted user still reads

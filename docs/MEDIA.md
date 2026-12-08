@@ -172,8 +172,8 @@ the database already points at the new file.
   with `?force=true`.
 - Forced draft cleanup requires `media:manage`, removes only draft JSONB values and their
   `entry_media_refs` rows, and leaves immutable `entry_versions` snapshots untouched.
-  The forced action is emitted to the security/audit logger; persistent activity logs
-  arrive in Phase 8.
+  The forced action is emitted to the security/audit logger and the persistent
+  activity log (Phase 8).
 
 A failed file deletion after a committed soft delete leaves an orphan file; the cleanup
 job removes it after the orphan retention threshold. This is the documented crash window:

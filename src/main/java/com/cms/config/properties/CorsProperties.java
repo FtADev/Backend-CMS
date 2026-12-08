@@ -17,6 +17,12 @@ public record CorsProperties(
 
     public CorsProperties {
         allowedOrigins = allowedOrigins == null ? List.of() : List.copyOf(allowedOrigins);
+        // Credentials are always allowed, so a wildcard is never a valid origin list.
+        if (allowedOrigins.stream().anyMatch(origin -> origin == null || origin.isBlank()
+                || origin.trim().equals("*"))) {
+            throw new IllegalArgumentException(
+                    "cms.cors.allowed-origins must contain exact origins; '*' is not allowed with credentials.");
+        }
         allowedMethods = allowedMethods == null || allowedMethods.isEmpty()
                 ? List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
                 : List.copyOf(allowedMethods);

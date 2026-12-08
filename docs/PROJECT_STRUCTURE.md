@@ -145,15 +145,16 @@ Phase 7 adds three modules without reversing a dependency:
 - `delivery` owns `DeliveryRepository`, a read-only JDBC repository whose entry queries
   select only `published_data` and whose joins return no admin fields. It depends on the
   `LocaleService` read API and a small settings adapter, not on admin controllers or entry
-  write services. Public menu/settings routes are not registered.
+  write services. Public menu and settings routes are provided by their own modules.
 - `locale` owns locale CRUD and fallback-chain resolution. Entry and settings depend on
   narrow ports (`EntryLocalePort`, `LocaleReferenceCounter`) instead of the locale
   repository, keeping locale deletion guards transactional without a bidirectional
   dependency.
 
 Lifecycle notifications use `ApplicationEventPublisher` with `@TransactionalEventListener`
-and `fallbackExecution = false`, so a rolled-back transition emits nothing. Persistent
-activity logs and webhooks remain Phase 8 consumers.
+and `fallbackExecution = false`, so a rolled-back transition emits nothing. The
+activity-log and webhook modules consume the synchronous `ActivityEvent` inside the same
+business transaction.
 
 ---
 
@@ -200,7 +201,7 @@ Cross-module rules:
    their services or dedicated `*QueryService` beans) and on `common`, `config`.
 3. No module may depend on `delivery`. `delivery` depends on `entry`, `contenttype`,
    `media` and `locale` **read models only**; it has its own read-only repository rather
-   than importing their repositories. Menu/settings delivery waits for Phase 8.
+   than importing their repositories. Menu/settings delivery lives in those modules.
 4. `publishing` may call `entry` services; `entry` **must not** call `publishing`
    (no cycles). Publication transitions are publishing's responsibility; entry
    editing is entry's.

@@ -66,7 +66,10 @@ public class PublicApiFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !request.getRequestURI().startsWith(PREFIX) || !properties.enabled();
+        // Rate limiting is optional; authentication and scope checks are not. Keeping
+        // this filter on the public path when limits are disabled prevents a deployment
+        // from silently accepting an invalid bearer token as an anonymous request.
+        return !request.getRequestURI().startsWith(PREFIX);
     }
 
     @Override
@@ -81,26 +84,28 @@ public class PublicApiFilter extends OncePerRequestFilter {
             }
         }
 
-        String bucket;
-        String key;
-        int limit;
-        Duration window = properties.window();
-        if (client != null) {
-            bucket = CLIENT_BUCKET;
-            key = Hashing.sha256Hex("cms-client:" + client.publicId());
-            limit = properties.publicPerClient();
-        } else {
-            bucket = IP_BUCKET;
-            key = RequestContext.currentIpHash() == null
-                    ? Hashing.sha256Hex("cms-ip:unknown") : RequestContext.currentIpHash();
-            limit = properties.publicPerIp();
-        }
+        if (properties.enabled()) {
+            String bucket;
+            String key;
+            int limit;
+            Duration window = properties.window();
+            if (client != null) {
+                bucket = CLIENT_BUCKET;
+                key = Hashing.sha256Hex("cms-client:" + client.publicId());
+                limit = properties.publicPerClient();
+            } else {
+                bucket = IP_BUCKET;
+                key = RequestContext.currentIpHash() == null
+                        ? Hashing.sha256Hex("cms-ip:unknown") : RequestContext.currentIpHash();
+                limit = properties.publicPerIp();
+            }
 
-        if (!rateLimiter.tryAcquire(bucket, key, limit, window)) {
-            long retryAfter = rateLimiter.retryAfterSeconds(bucket, key, window);
-            reject(response, ErrorCode.RATE_LIMITED, "Too many requests. Try again later.",
-                    retryAfter);
-            return;
+            if (!rateLimiter.tryAcquire(bucket, key, limit, window)) {
+                long retryAfter = rateLimiter.retryAfterSeconds(bucket, key, window);
+                reject(response, ErrorCode.RATE_LIMITED, "Too many requests. Try again later.",
+                        retryAfter);
+                return;
+            }
         }
 
         chain.doFilter(request, response);

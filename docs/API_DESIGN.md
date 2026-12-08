@@ -1,8 +1,8 @@
 # Forma CMS — API Design
 
-> Status: **Phase 0 deliverable — for review.** Endpoints marked *(P4)*…*(P8)* are
-> implemented in that phase; the contract is fixed here so the frontend adapter can be
-> written against it.
+> Status: **Implemented through Phase 8; reviewed in Phase 10.** Endpoints marked
+> *(P4)*…*(P8)* are implemented. This document is the backend contract; the generated
+> `docs/openapi.json` is exported from the running application by `OpenApiIT`.
 
 ---
 
@@ -19,10 +19,10 @@
 | Error envelope | `{ "error": { "code", "message", "traceId", "fields": [] } }` |
 | Pagination | `?page=1&size=25&sort=updatedAt,desc`; page numbers are **1-based**, `size` capped (default 25, max 100). An unsupported sort field/direction → `400 INVALID_SORT`. |
 | Filtering | documented per endpoint; unknown parameter → `400 UNKNOWN_PARAMETER` |
-| Idempotency | mutating requests may carry `Idempotency-Key`; duplicate within 24 h replays the stored result (Phase 8 for webhooks/API clients; elsewhere `If-Match`/optimistic locking) |
-| Concurrency | mutable resources return `ETag`; `PATCH`/`PUT` accept `If-Match` and answer `412` on mismatch (admin UI may also send `version`) |
-| Caching | admin: `Cache-Control: no-store`; public: `public, max-age=60/300` + `ETag` |
-| Tracing | every response carries `X-Request-Id` (echoed or generated) |
+| Idempotency | No generic `Idempotency-Key`; unique constraints, row locks and version checks make retries safe where documented. Webhook redelivery is an explicit new attempt. |
+| Concurrency | entries, menus and settings expose a numeric `version`; stale writes answer `409 CONCURRENT_MODIFICATION`. Entry updates also accept `If-Match` as a numeric version. |
+| Caching | admin: `Cache-Control: no-store`; public: `public, max-age=60` + `ETag` on content, menus and settings |
+| Tracing | every response carries `X-Request-ID` (echoed or generated) |
 
 Page metadata: `{ page, size, totalElements, totalPages, hasNext, requestId, timestamp }`.
 

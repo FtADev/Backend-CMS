@@ -146,18 +146,23 @@ public class MenuService {
         if (!chain.contains(row.locale())) {
             throw new ApiException(ErrorCode.NOT_FOUND, "The menu was not found.");
         }
-        List<MenuItemPayload> items = publicItems(row.id(), null);
+        List<MenuItemPayload> items = publicItems(row.id());
         return new PublicView(new MenuResponse(row.id().toString(), row.uid(), row.name(),
                 row.description(), row.locale(), items, row.updatedAt(), row.version()),
                 row.version());
     }
 
-    private List<MenuItemPayload> publicItems(UUID menuId, UUID parentId) {
+    private List<MenuItemPayload> publicItems(UUID menuId) {
         Map<UUID, List<ItemRow>> byParent = new HashMap<>();
+        Set<UUID> referencedEntries = new HashSet<>();
         for (ItemRow item : menus.items(menuId)) {
             byParent.computeIfAbsent(item.parentId(), key -> new ArrayList<>()).add(item);
+            if (item.entryId() != null) {
+                referencedEntries.add(item.entryId());
+            }
         }
-        return assemble(byParent, parentId, true);
+        Set<UUID> published = menus.publishedEntryIds(referencedEntries);
+        return assemble(byParent, null, published);
     }
 
     private MenuResponse toResponse(MenuRow row) {
@@ -166,19 +171,24 @@ public class MenuService {
             byParent.computeIfAbsent(item.parentId(), key -> new ArrayList<>()).add(item);
         }
         return new MenuResponse(row.id().toString(), row.uid(), row.name(), row.description(),
-                row.locale(), assemble(byParent, null, false), row.updatedAt(), row.version());
+                row.locale(), assemble(byParent, null, null), row.updatedAt(), row.version());
     }
 
+    /**
+     * @param publishedEntryIds {@code null} for admin views (no filtering), otherwise the
+     *                           pre-fetched set of published entry ids to retain
+     */
     private List<MenuItemPayload> assemble(Map<UUID, List<ItemRow>> byParent, UUID parentId,
-                                           boolean publishedOnly) {
+                                           Set<UUID> publishedEntryIds) {
         List<MenuItemPayload> result = new ArrayList<>();
         for (ItemRow item : byParent.getOrDefault(parentId, List.of())) {
-            if (publishedOnly && item.entryId() != null && !menus.entryPublished(item.entryId())) {
+            if (publishedEntryIds != null && item.entryId() != null
+                    && !publishedEntryIds.contains(item.entryId())) {
                 continue;
             }
             result.add(new MenuItemPayload(item.id().toString(), item.label(), item.href(),
                     item.entryId() == null ? null : item.entryId().toString(),
-                    assemble(byParent, item.id(), publishedOnly)));
+                    assemble(byParent, item.id(), publishedEntryIds)));
         }
         return result;
     }

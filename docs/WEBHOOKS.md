@@ -150,7 +150,7 @@ user-supplied webhook URLs should also block private ranges at the network layer
 | `CMS_WEBHOOK_ENC_KEY` | none | Base64 32-byte AES key. Required in `prod`. |
 | `CMS_WEBHOOK_WORKER_ENABLED` | `true` | Run the scheduled delivery worker. |
 | `CMS_WEBHOOK_WORKER_INTERVAL_MS` | `5000` | Poll interval. |
-| `CMS_WEBHOOKS_ALLOWED_HOSTS` | empty | Comma-separated destination allowlist. |
+| `CMS_WEBHOOK_ALLOWED_HOSTS` | empty | Comma-separated destination allowlist. |
 | `CMS_WEBHOOKS_TRUST_ALL_TLS` | `false` | **Test only**; rejected in `prod`. |
 | `CMS_WEBHOOKS_ALLOW_PRIVATE_TARGETS` | `false` | **Test only**; rejected in `prod`. |
 
