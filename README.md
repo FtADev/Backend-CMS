@@ -34,7 +34,7 @@ integration remains a separate repository and its live walkthrough is deferred.
 - **JDK 21** — `JAVA_HOME` must point at it. The Maven wrapper (`./mvnw`) uses it.
 - **Docker Desktop** — needed for the local database and for integration tests (no H2
   fallback; the suite fails rather than skipping).
-- **Maven** — not required on `PATH`; `./mvnw` downloads Maven 3.10.2.
+- **Maven** — not required on `PATH`; `./mvnw` downloads Maven 3.9.11.
 
 On Windows, run the commands from Git Bash. `java` on `PATH` may still be Java 8; the
 wrapper honours `JAVA_HOME`, so always use `./mvnw`.

@@ -11,7 +11,7 @@ Operational instructions for running the backend locally. Architectural rules li
 | Tool | Version | Notes |
 | --- | --- | --- |
 | JDK | 21 | `JAVA_HOME` must point at it; `./mvnw` honours it. On this host `java` on `PATH` is 1.8, so always use the wrapper. |
-| Maven | via `./mvnw` | Wrapper resolves Maven 3.10.2; no system install needed. |
+| Maven | via `./mvnw` | Wrapper resolves Maven 3.9.11; no system install needed (`3.10.x` breaks IntelliJ's Maven importer, see §2.1). |
 | Docker Desktop | running | Required for `docker-compose.dev.yml` and for Testcontainers integration tests. |
 | PostgreSQL | 16 (`postgres:16-alpine`) | Supplied by Compose locally and by Testcontainers in tests. |
 | pgAdmin 4 | Compose service, optional | Development GUI at <http://localhost:5050>; loopback only, never deployed (see the root `README.md`). |
@@ -35,6 +35,18 @@ docker compose -f docker-compose.dev.yml ps      # wait for "healthy"
 # 3. Run the application
 SPRING_PROFILES_ACTIVE=dev ./mvnw spring-boot:run
 ```
+
+### 2.1 Running from IntelliJ IDEA
+
+Use the shared run configuration **CMS Backend (dev)** (`.run/CMS Backend (dev).run.xml`).
+It activates the `dev` profile; starting `CmsApplication` without a profile fails with
+`Failed to configure a DataSource: 'url' attribute is not specified`, because the base
+`application.yml` has no datasource and no default profile.
+
+If you create your own Spring Boot run configuration instead, set
+**Active profiles** = `dev` (or add `SPRING_PROFILES_ACTIVE=dev` as an environment
+variable) and keep **Maven home** = `Bundled (Maven 3)`: the wrapper is pinned to Maven
+3.9.11 because IntelliJ's embedded Maven cannot load 3.10.x (IDEA-391550).
 
 Flyway applies `src/main/resources/db/migration/*.sql` at startup and Hibernate runs
 with `ddl-auto: validate`. The schema is never generated from entities.
