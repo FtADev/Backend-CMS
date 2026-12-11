@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="CMS Backend (dev)" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+    <module name="CMS-Backend" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="com.cms.CmsApplication" />
+    <option name="ACTIVE_PROFILES" value="dev" />
+    <option name="VM_PARAMETERS" value="-Duser.timezone=UTC" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

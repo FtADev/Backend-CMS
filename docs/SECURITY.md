@@ -185,7 +185,8 @@ Everything else under `/api/v1/admin/**` is authenticated.
    never accept an actor id from the body; `author_id`/`created_by`/`updated_by` come
    from `CurrentUser`. Relation targets are re-checked against the database and their
    content type, so a client cannot smuggle an incompatible id into a relation row.
-   Entry JSON is capped at `cms.entries.max-data-bytes` (default 256KB) before
+   Entry JSON is capped at `cms.entries.max-data-bytes` (default 1 MiB, set through
+   `CMS_MAX_ENTRY_BYTES`) before
    persistence; unknown keys are preserved but never interpreted as SQL identifiers.
 
 `@EnableMethodSecurity(prePostEnabled = true)` is configured once. Anonymous access to a

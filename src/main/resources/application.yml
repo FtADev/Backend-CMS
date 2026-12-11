@@ -79,8 +79,10 @@ cms:
       staging-retention: ${CMS_MEDIA_STAGING_RETENTION:PT24H}
       orphan-retention: ${CMS_MEDIA_ORPHAN_RETENTION:P7D}
       interval-ms: ${CMS_MEDIA_CLEANUP_INTERVAL_MS:21600000}
-  content:
-    max-entry-bytes: ${CMS_MAX_ENTRY_BYTES:1048576}
+  entries:
+    # The single entry JSON size cap (bound by EntryProperties as a DataSize).
+    # DataSize syntax: 1MB = 1 MiB = 1048576 bytes.
+    max-data-bytes: ${CMS_MAX_ENTRY_BYTES:1MB}
   publishing:
     scheduler-enabled: ${CMS_PUBLISHING_SCHEDULER_ENABLED:true}
     scheduler-interval-ms: ${CMS_PUBLISHING_SCHEDULER_INTERVAL_MS:30000}

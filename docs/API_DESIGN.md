@@ -307,7 +307,8 @@ Create/update still accept only `Draft`; use §7 for transitions.
   multi-value configuration, relation existence and target type, components, dynamic
   zones (depth ≤ 5) and media reference shape. Errors use
   `422 ENTRY_VALIDATION_FAILED` with `error.fields[]` paths such as `data.title`.
-- The JSON document is capped by `cms.entries.max-data-bytes` (default `256KB`); an
+- The JSON document is capped by `cms.entries.max-data-bytes` (default `1MB` = 1 MiB
+  = 1048576 bytes; override with `CMS_MAX_ENTRY_BYTES`); an
   oversized body answers `413 ENTRY_TOO_LARGE` before any row is written.
 - Each create/update writes an immutable `entry_versions` row with the entry data, the
   content-type version and the author. Retention is the latest 50 revisions.

@@ -626,7 +626,7 @@ identity and content-model data intact (no schema change in this fix).
 | Optimistic locking | Done — `@Version` + `SELECT … FOR UPDATE`; stale `version` or `If-Match` answers `409 CONCURRENT_MODIFICATION`; revision/relation/media writes roll back with the document |
 | List/filter/sort/search | Done — 1-based paging with totals, allowlisted sort + `id` tiebreaker, search on title/slug, typed JSONB filters (`eq/ne/in/gt/gte/lt/lte/contains/exists`), numeric CAST guarded by `jsonb_typeof`, all values bound |
 | Entry usage adapter | Done — `EntryUsageAdapter` replaces `NoEntriesUsage`; type/field guards now see real rows; component deletion also rejects components still present in stored block data |
-| Size limit | Done — `cms.entries.max-data-bytes` (default 256KB), checked before persistence, `413 ENTRY_TOO_LARGE`; under/over tests |
+| Size limit | Done — `cms.entries.max-data-bytes` (default 1 MiB), checked before persistence, `413 ENTRY_TOO_LARGE`; under/over tests |
 | Documentation | Done — API, database, structure, security, implementation plan and README configuration updated |
 
 **Endpoints and permissions**

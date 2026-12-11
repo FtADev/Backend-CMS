@@ -395,7 +395,7 @@ Rules:
   validates uniqueness within the field and rewrites missing ids.
 - Internal `__legacy*` keys from the frontend migration are accepted and preserved
   verbatim on admin reads/writes, excluded from public output and from validation.
-- The `data` size is bounded (default 1 MiB per entry, `cms.content.max-entry-bytes`);
+- The `data` size is bounded (default 1 MiB per entry, `cms.entries.max-data-bytes`, set through `CMS_MAX_ENTRY_BYTES`);
   exceeding it → 413 `ENTRY_TOO_LARGE`.
 
 ### Schema evolution without data loss

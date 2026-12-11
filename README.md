@@ -102,7 +102,7 @@ variables (IDE run configuration, shell export, or your deployment platform) —
 | `CMS_DB_PORT` | no | Host port Compose publishes (default `5433`) |
 | `CMS_JWT_SECRET` | prod | HS256 signing key, at least 32 bytes. Dev/test use an explicitly insecure value; prod has none. |
 | `CMS_CORS_ALLOWED_ORIGINS` | prod | Comma-separated exact origins (`http://localhost:3000` in dev) |
-| `CMS_MAX_ENTRY_BYTES` | no | Maximum JSON size of one entry's `data` in bytes (default `1048576`); oversized writes answer `413 ENTRY_TOO_LARGE` |
+| `CMS_MAX_ENTRY_BYTES` | no | Maximum JSON size of one entry's `data` (default `1MB` = 1 MiB = `1048576` bytes); oversized writes answer `413 ENTRY_TOO_LARGE` |
 | `MEDIA_ROOT` | prod recommended | Absolute media directory outside the repository (bucket root; public/private subtrees are created) |
 | `CMS_MEDIA_PUBLIC_BASE_URL` | no | Public media base for response URLs (default `/media`) |
 | `CMS_MEDIA_MAX_UPLOAD_MB` | no | Fallback upload limit if `settings.max_upload_mb` cannot be read (default `25`) |
@@ -185,6 +185,53 @@ The publication scheduler is enabled by default and runs every 30 seconds. It us
 PostgreSQL row locks, so two ticks cannot publish one entry twice. Tests and single-shot
 operations can disable it with `CMS_PUBLISHING_SCHEDULER_ENABLED=false` and call the
 manual `POST /api/v1/admin/publishing/run-scheduler` endpoint instead.
+
+---
+
+## Connecting the Next.js frontend
+
+The admin frontend is a separate Next.js application. It talks to this backend in two
+ways: directly to `http://localhost:8080` in development, and through the frontend
+origin in production. These rules must hold:
+
+- **CORS origin must match exactly.** `CMS_CORS_ALLOWED_ORIGINS` takes a
+  comma-separated list of exact origins: scheme, host and port, with no trailing slash
+  and no `*`. The value must equal the `Origin` header the browser sends. For local
+  development that is
+  `CMS_CORS_ALLOWED_ORIGINS=http://localhost:3000`; for production, for example,
+  `CMS_CORS_ALLOWED_ORIGINS=https://admin.example.com`. A frontend served on
+  `http://127.0.0.1:3000` is a different origin from `http://localhost:3000`, and
+  `https://admin.example.com:8443` is different from `https://admin.example.com`.
+  Browsers send `Origin` on cross-origin requests and on every non-GET request, so a
+  missing or different origin is rejected before the request reaches a controller.
+- **Cookies are `HttpOnly`.** Login sets `forma_at` (path `/`) and `forma_rt` (path
+  `/api/v1/auth`). JavaScript cannot read them. Both are `HttpOnly` and `SameSite=Lax`,
+  and `Secure` in production (`cms.security.cookie.secure=true` in `application-prod.yml`).
+  Send `credentials: 'include'` on every `fetch`; `mode: 'cors'` alone does not send
+  cookies. A cross-site deployment (frontend and API on different sites) would also
+  need `SameSite=None; Secure`, which the current cookie settings do not produce.
+- **CSRF double-submit.** Call `GET /api/v1/auth/csrf` first. The response body returns
+  `token` and `headerName`, and the `XSRF-TOKEN` cookie is written (this cookie is
+  readable by JavaScript on purpose). Send that token in the `X-XSRF-TOKEN` header on
+  every non-GET request: `POST`, `PUT`, `PATCH` and `DELETE`. Login, refresh, forgot
+  password and reset password are exempt from the token check, but they still require a
+  permitted `Origin`. A missing or stale token answers `403 CSRF_TOKEN_INVALID`.
+- **Unknown JSON properties are rejected.** Jackson runs with
+  `fail-on-unknown-properties: true`, so an extra property in a request body answers
+  `400 MALFORMED_REQUEST` instead of being ignored. Frontend TypeScript types must not
+  send fields the API does not define.
+- **Lists are 1-based and bounded.** Query parameters `page` (1-based) and `size`
+  (1 to 100, default 25) control every list endpoint; responses carry `meta.page`,
+  `meta.size`, `meta.totalElements`, `meta.totalPages`, `meta.hasNext` and
+  `meta.hasPrevious`. `page=0` or `size=101` answers `400 VALIDATION_FAILED`.
+- **Proxy `/api/v1/*` through the frontend origin in production.** Serve the API on the
+  same origin as the admin (for example Next.js rewrites or Nginx in front of both).
+  Cookies then stay same-origin and `SameSite=Lax` works, no CORS preflight is needed,
+  and the `Origin` the browser sends is the frontend origin you configured.
+
+The full contract, including error codes and envelopes, is in
+[docs/API_DESIGN.md](docs/API_DESIGN.md). The cookie and CSRF design is in
+[docs/SECURITY.md](docs/SECURITY.md).
 
 ---
 

@@ -273,7 +273,7 @@ class EntryIT extends AbstractEntryIT {
     }
 
     @Test
-    void enforcesTheConfigurableEntrySizeLimit() throws Exception {
+    void enforcesTheDefaultEntrySizeLimit() throws Exception {
         Session admin = superAdmin();
         String authors = createAuthors(admin);
         String type = createArticles(admin, authors);
@@ -284,11 +284,12 @@ class EntryIT extends AbstractEntryIT {
                 "body", "x".repeat(200_000)));
         assertThat(accepted).isNotNull();
 
+        // The default limit is 1 MiB (application.yml / CMS_MAX_ENTRY_BYTES).
         mockMvc.perform(authedWrite(post("/api/v1/admin/entries"), admin,
                         entryPayload(type, "en", Map.of(
                                 "title", "Too large",
                                 "slug", "too-large",
-                                "body", "x".repeat(300_000)))))
+                                "body", "x".repeat(1_200_000)))))
                 .andExpect(status().isPayloadTooLarge())
                 .andExpect(jsonPath("$.error.code").value("ENTRY_TOO_LARGE"));
     }

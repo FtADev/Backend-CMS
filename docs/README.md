@@ -76,7 +76,7 @@ unsafe fallback for required values.
 | `CMS_MEDIA_CLEANUP_ENABLED` | `true` | Scheduled staging/orphan cleanup |
 | `CMS_MEDIA_STAGING_RETENTION` / `CMS_MEDIA_ORPHAN_RETENTION` | `PT24H` / `P7D` | Cleanup thresholds |
 | `CMS_MULTIPART_MAX_FILE_SIZE` / `CMS_MULTIPART_MAX_REQUEST_SIZE` | `25MB` / `26MB` | Servlet outer limits |
-| `CMS_MAX_ENTRY_BYTES` | `1048576` | Maximum entry JSON size |
+| `CMS_MAX_ENTRY_BYTES` | `1MB` (`1048576`) | Maximum entry JSON size |
 | `CMS_PUBLISHING_SCHEDULER_ENABLED` | `true` | In-process scheduler |
 | `CMS_WEBHOOK_WORKER_ENABLED` | `true` | Durable webhook worker |
 | `CMS_WEBHOOK_ALLOWED_HOSTS` | empty | Optional destination allowlist |
